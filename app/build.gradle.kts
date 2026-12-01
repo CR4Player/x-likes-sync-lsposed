@@ -8,7 +8,7 @@ plugins {
 
 android {
     namespace = "com.gdlm.xlikessync"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.gdlm.xlikessync"
