@@ -1,0 +1,8 @@
+module/build/
+module/dist/
+module/keystore/
+tmp/
+*.jks
+*.apk
+**/__pycache__/
+.DS_Store
