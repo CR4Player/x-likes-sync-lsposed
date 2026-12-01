@@ -1,14 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.gdlm.xlikessync"
-    android:versionCode="1"
-    android:versionName="1.0.0">
+    android:versionCode="4"
+    android:versionName="1.0.3">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <queries>
+        <package android:name="com.twitter.android" />
+    </queries>
+
     <application
         android:allowBackup="false"
+        android:forceQueryable="true"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
@@ -20,10 +25,19 @@
         <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
         <meta-data android:name="xposedsharedprefs" android:value="true" />
 
+        <receiver
+            android:name=".GrantReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name=".SyncProvider"
             android:authorities="com.gdlm.xlikessync.provider"
-            android:exported="true" />
+            android:exported="true"
+            android:grantUriPermissions="true" />
 
         <activity
             android:name=".SettingsActivity"

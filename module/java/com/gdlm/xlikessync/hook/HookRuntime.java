@@ -81,7 +81,9 @@ public final class HookRuntime {
             HookRuntime runtime = new HookRuntime(context, bridge);
             runtime.init();
             XposedBridge.log(TAG + ": attached to " + Config.TARGET_PKG
-                    + " (" + runtime.xVersion + ") via " + runtime.hookTarget);
+                    + " (" + runtime.xVersion + ") via " + runtime.hookTarget
+                    + " requestBodyReader=" + bridge.hasRequestBodyReader()
+                    + " diag=[" + bridge.getRequestBodyReaderDiag() + "]");
         } catch (Throwable t) {
             XposedBridge.log(TAG + ": failed to initialize: " + t);
         }

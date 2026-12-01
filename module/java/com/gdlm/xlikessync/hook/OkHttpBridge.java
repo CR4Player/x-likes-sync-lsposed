@@ -1,17 +1,26 @@
 package com.gdlm.xlikessync.hook;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 
 /**
  * Reflection bridge to the host app's OkHttp3 & Okio classes without bundling OkHttp.
+ * Tolerates obfuscated okio.* class/method names via structural discovery, Unsafe allocation,
+ * and dynamic sink Proxy fallback.
  */
 public final class OkHttpBridge {
 
     private static final String REAL_CALL_CLASS = "okhttp3.internal.connection.RealCall";
     private static final String PRIMARY_METHOD = "getResponseWithInterceptorChain$okhttp";
+    private static final int MAX_REQ_BODY_BYTES = 64 * 1024;
 
     private final Class<?> realCallClass;
     private final Method targetMethod;
@@ -22,8 +31,15 @@ public final class OkHttpBridge {
 
     private final Method bodyWriteToMethod;
     private final Method bodyIsOneShotMethod;
+    private final Class<?> sinkType;
+    private final Class<?> bufferClass;
     private final Constructor<?> bufferCtor;
-    private final Method bufferReadUtf8Method;
+    private final Object unsafeInstance;
+    private final Method unsafeAllocateMethod;
+    private final Method bufferReaderMethod;
+    private final int bufferReaderKind; // 1=InputStream, 2=byte[], 3=String
+    private final int captureMode;      // 0=none, 1=ctor, 2=unsafe, 3=proxy
+    private final String reqReaderDiag;
 
     private final Method responseRequestMethod;
     private final Method responseCodeMethod;
@@ -60,8 +76,6 @@ public final class OkHttpBridge {
         Class<?> mediaTypeClass = Class.forName("okhttp3.MediaType", false, loader);
         responseBuilderClass = Class.forName("okhttp3.Response$Builder", false, loader);
         Class<?> protocolClass = Class.forName("okhttp3.Protocol", false, loader);
-        Class<?> bufferClass = Class.forName("okio.Buffer", false, loader);
-        Class<?> bufferedSinkClass = Class.forName("okio.BufferedSink", false, loader);
 
         targetMethod = resolveTargetMethod(realCallClass, responseClass);
         realCallRequestMethod = realCallClass.getMethod("request");
@@ -69,15 +83,98 @@ public final class OkHttpBridge {
         requestUrlMethod = requestClass.getMethod("url");
         requestBodyMethod = requestClass.getMethod("body");
 
-        bodyWriteToMethod = requestBodyClass.getMethod("writeTo", bufferedSinkClass);
+        // Resolve okio (obfuscated in X 12.x) structurally inside try/catch so failure never aborts init.
+        Method writeTo = null;
         Method oneShot = null;
+        Class<?> sink = null;
+        Class<?> bufCls = null;
+        Constructor<?> bufCtor = null;
+        Object unsafeObj = null;
+        Method unsafeAlloc = null;
+        Method readerM = null;
+        int readerKind = 0;
+        int mode = 0;
+        StringBuilder diag = new StringBuilder();
         try {
-            oneShot = requestBodyClass.getMethod("isOneShot");
-        } catch (NoSuchMethodException ignored) {
+            writeTo = findMethodByNameAndParamCount(requestBodyClass, "writeTo", 1);
+            try {
+                oneShot = requestBodyClass.getMethod("isOneShot");
+            } catch (NoSuchMethodException ignored) {
+            }
+            if (writeTo != null) {
+                sink = writeTo.getParameterTypes()[0];
+                diag.append("sink=").append(sink.getName());
+                bufCls = discoverBufferClass(sink, responseBodyClass);
+                if (bufCls != null) {
+                    diag.append(",buf=").append(bufCls.getName());
+                    Method streamM = findZeroArgMethodReturning(bufCls, InputStream.class);
+                    if (streamM != null) {
+                        readerM = streamM;
+                        readerKind = 1;
+                    } else {
+                        Method bytesM = findZeroArgMethodReturning(bufCls, byte[].class);
+                        if (bytesM != null) {
+                            readerM = bytesM;
+                            readerKind = 2;
+                        } else {
+                            try {
+                                Method utf8M = bufCls.getDeclaredMethod("readUtf8");
+                                if (String.class.equals(utf8M.getReturnType())) {
+                                    utf8M.setAccessible(true);
+                                    readerM = utf8M;
+                                    readerKind = 3;
+                                }
+                            } catch (NoSuchMethodException ignored) {
+                            }
+                        }
+                    }
+                    diag.append(",rk=").append(readerKind);
+
+                    if (readerM != null) {
+                        try {
+                            bufCtor = bufCls.getDeclaredConstructor();
+                            bufCtor.setAccessible(true);
+                            mode = 1;
+                        } catch (Throwable ctorErr) {
+                            diag.append(",noCtor");
+                            try {
+                                Class<?> unsafeCls = Class.forName("sun.misc.Unsafe");
+                                Field f = unsafeCls.getDeclaredField("theUnsafe");
+                                f.setAccessible(true);
+                                unsafeObj = f.get(null);
+                                unsafeAlloc = unsafeCls.getMethod("allocateInstance", Class.class);
+                                mode = 2;
+                            } catch (Throwable unsafeErr) {
+                                diag.append(",noUnsafe=").append(unsafeErr.getClass().getSimpleName());
+                            }
+                        }
+                    }
+                } else {
+                    diag.append(",buf=null");
+                }
+                if (mode == 0 && sink.isInterface()) {
+                    mode = 3;
+                }
+            } else {
+                diag.append("writeTo=null");
+            }
+        } catch (Throwable t) {
+            diag.append(",err=").append(t.getClass().getSimpleName());
+            mode = 0;
         }
+        diag.append(",mode=").append(mode);
+
+        bodyWriteToMethod = writeTo;
         bodyIsOneShotMethod = oneShot;
-        bufferCtor = bufferClass.getConstructor();
-        bufferReadUtf8Method = bufferClass.getMethod("readUtf8");
+        sinkType = sink;
+        bufferClass = bufCls;
+        bufferCtor = bufCtor;
+        unsafeInstance = unsafeObj;
+        unsafeAllocateMethod = unsafeAlloc;
+        bufferReaderMethod = readerM;
+        bufferReaderKind = readerKind;
+        captureMode = mode;
+        reqReaderDiag = diag.toString();
 
         responseRequestMethod = responseClass.getMethod("request");
         responseCodeMethod = responseClass.getMethod("code");
@@ -127,6 +224,69 @@ public final class OkHttpBridge {
         return new OkHttpBridge(loader);
     }
 
+    private static Class<?> discoverBufferClass(Class<?> sinkType, Class<?> responseBodyClass) {
+        Class<?> found = findConcreteBufferFromOwner(sinkType, sinkType);
+        if (found != null) {
+            return found;
+        }
+        try {
+            Method sourceM = responseBodyClass.getMethod("source");
+            found = findConcreteBufferFromOwner(sourceM.getReturnType(), sinkType);
+            if (found != null) {
+                return found;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static Class<?> findConcreteBufferFromOwner(Class<?> owner, Class<?> sinkType) {
+        if (owner == null) {
+            return null;
+        }
+        Method[][] lists = new Method[][]{owner.getMethods(), owner.getDeclaredMethods()};
+        for (Method[] methods : lists) {
+            for (Method m : methods) {
+                if (m.getParameterTypes().length != 0) {
+                    continue;
+                }
+                Class<?> rt = m.getReturnType();
+                if (rt == null || rt.isInterface() || Modifier.isAbstract(rt.getModifiers())) {
+                    continue;
+                }
+                if (sinkType.isAssignableFrom(rt)) {
+                    return rt;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Method findMethodByNameAndParamCount(Class<?> cls, String name, int paramCount) {
+        for (Method m : cls.getMethods()) {
+            if (name.equals(m.getName()) && m.getParameterTypes().length == paramCount) {
+                m.setAccessible(true);
+                return m;
+            }
+        }
+        return null;
+    }
+
+    private static Method findZeroArgMethodReturning(Class<?> cls, Class<?> retType) {
+        Method[][] lists = new Method[][]{cls.getMethods(), cls.getDeclaredMethods()};
+        for (Method[] methods : lists) {
+            for (Method m : methods) {
+                if (!Modifier.isStatic(m.getModifiers())
+                        && m.getParameterTypes().length == 0
+                        && retType.equals(m.getReturnType())) {
+                    m.setAccessible(true);
+                    return m;
+                }
+            }
+        }
+        return null;
+    }
+
     private static Method resolveTargetMethod(Class<?> realCallClass, Class<?> responseClass)
             throws NoSuchMethodException {
         try {
@@ -151,6 +311,14 @@ public final class OkHttpBridge {
 
     public Method getTargetMethod() {
         return targetMethod;
+    }
+
+    public boolean hasRequestBodyReader() {
+        return captureMode > 0 && bodyWriteToMethod != null;
+    }
+
+    public String getRequestBodyReaderDiag() {
+        return reqReaderDiag;
     }
 
     public Object getCallRequest(Object realCall) throws Exception {
@@ -191,6 +359,9 @@ public final class OkHttpBridge {
     }
 
     public String readRequestBodySafely(Object request) {
+        if (!hasRequestBodyReader()) {
+            return "";
+        }
         try {
             Object body = requestBodyMethod.invoke(request);
             if (body == null) {
@@ -202,13 +373,126 @@ public final class OkHttpBridge {
                     return "";
                 }
             }
-            Object buffer = bufferCtor.newInstance();
-            bodyWriteToMethod.invoke(body, buffer);
-            Object text = bufferReadUtf8Method.invoke(buffer);
-            return text instanceof String ? (String) text : "";
+            if (captureMode == 1 || captureMode == 2) {
+                Object buffer = (captureMode == 1)
+                        ? bufferCtor.newInstance()
+                        : unsafeAllocateMethod.invoke(unsafeInstance, bufferClass);
+                bodyWriteToMethod.invoke(body, buffer);
+                Object res = bufferReaderMethod.invoke(buffer);
+                if (bufferReaderKind == 1 && res instanceof InputStream) {
+                    try (InputStream is = (InputStream) res) {
+                        return readUtf8Capped(is);
+                    }
+                }
+                if (bufferReaderKind == 2 && res instanceof byte[]) {
+                    byte[] bytes = (byte[]) res;
+                    int len = Math.min(bytes.length, MAX_REQ_BODY_BYTES);
+                    return new String(bytes, 0, len, StandardCharsets.UTF_8);
+                }
+                if (bufferReaderKind == 3 && res instanceof String) {
+                    return (String) res;
+                }
+                return "";
+            }
+            if (captureMode == 3 && sinkType != null) {
+                return readViaSinkProxy(body);
+            }
+            return "";
         } catch (Throwable ignored) {
             return "";
         }
+    }
+
+    private String readViaSinkProxy(Object body) throws Exception {
+        final ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        final OutputStream cappedOut = new OutputStream() {
+            @Override
+            public void write(int b) {
+                if (captured.size() < MAX_REQ_BODY_BYTES) {
+                    captured.write(b);
+                }
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) {
+                int rem = MAX_REQ_BODY_BYTES - captured.size();
+                if (rem > 0 && len > 0) {
+                    captured.write(b, off, Math.min(len, rem));
+                }
+            }
+        };
+
+        Object proxy = Proxy.newProxyInstance(
+                sinkType.getClassLoader(),
+                new Class<?>[]{sinkType},
+                new InvocationHandler() {
+                    @Override
+                    public Object invoke(Object self, Method m, Object[] args) throws Throwable {
+                        String mname = m.getName();
+                        Class<?> rt = m.getReturnType();
+                        if ("close".equals(mname) || "flush".equals(mname)) {
+                            return null;
+                        }
+                        if (OutputStream.class.equals(rt) && (args == null || args.length == 0)) {
+                            return cappedOut;
+                        }
+                        if (args != null) {
+                            if (args.length == 1 && args[0] instanceof byte[]) {
+                                cappedOut.write((byte[]) args[0], 0, ((byte[]) args[0]).length);
+                            } else if (args.length == 3 && args[0] instanceof byte[]
+                                    && args[1] instanceof Integer && args[2] instanceof Integer) {
+                                cappedOut.write((byte[]) args[0],
+                                        ((Integer) args[1]).intValue(),
+                                        ((Integer) args[2]).intValue());
+                            } else if (args.length == 3 && args[0] instanceof Integer
+                                    && args[1] instanceof Integer && args[2] instanceof byte[]) {
+                                cappedOut.write((byte[]) args[2],
+                                        ((Integer) args[0]).intValue(),
+                                        ((Integer) args[1]).intValue());
+                            } else if (args.length == 1 && args[0] instanceof String) {
+                                byte[] utf8 = ((String) args[0]).getBytes(StandardCharsets.UTF_8);
+                                cappedOut.write(utf8, 0, utf8.length);
+                            } else if (args.length == 1 && args[0] != null) {
+                                Method byteArrayGetter = findZeroArgMethodReturning(
+                                        args[0].getClass(), byte[].class);
+                                if (byteArrayGetter != null) {
+                                    byte[] raw = (byte[]) byteArrayGetter.invoke(args[0]);
+                                    if (raw != null) {
+                                        cappedOut.write(raw, 0, raw.length);
+                                    }
+                                }
+                            }
+                        }
+                        if (sinkType.isAssignableFrom(rt)) {
+                            return self;
+                        }
+                        if (long.class.equals(rt)) {
+                            return Long.valueOf(0L);
+                        }
+                        if (int.class.equals(rt)) {
+                            return Integer.valueOf(0);
+                        }
+                        if (boolean.class.equals(rt)) {
+                            return Boolean.FALSE;
+                        }
+                        return null;
+                    }
+                });
+        bodyWriteToMethod.invoke(body, proxy);
+        return new String(captured.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static String readUtf8Capped(InputStream is) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] tmp = new byte[4096];
+        int total = 0;
+        int n;
+        while (total < MAX_REQ_BODY_BYTES && (n = is.read(tmp)) != -1) {
+            int take = Math.min(n, MAX_REQ_BODY_BYTES - total);
+            bos.write(tmp, 0, take);
+            total += take;
+        }
+        return new String(bos.toByteArray(), StandardCharsets.UTF_8);
     }
 
     public String peekJsonBodyIfEligible(Object response, int maxBytes) throws Exception {

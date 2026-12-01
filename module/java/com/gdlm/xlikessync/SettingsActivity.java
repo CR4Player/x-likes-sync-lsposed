@@ -59,6 +59,7 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        BridgeVisibility.grant(this);
         prefs = Config.prefs(this);
         stats = Config.statsPrefs(this);
         setTitle(R.string.app_name);

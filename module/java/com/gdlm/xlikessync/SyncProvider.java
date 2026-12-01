@@ -33,6 +33,7 @@ public class SyncProvider extends ContentProvider {
 
     @Override
     public boolean onCreate() {
+        BridgeVisibility.grant(getContext());
         return true;
     }
 
@@ -120,7 +121,7 @@ public class SyncProvider extends ContentProvider {
                 if (extras.containsKey(Config.S_LAST_HEARTBEAT_TS)) {
                     ed.putLong(Config.S_LAST_HEARTBEAT_TS, extras.getLong(Config.S_LAST_HEARTBEAT_TS));
                 }
-                ed.apply();
+                ed.commit();
             }
             Bundle out = new Bundle();
             out.putBoolean("ok", true);
