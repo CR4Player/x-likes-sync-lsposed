@@ -215,16 +215,28 @@ public final class HookRuntime {
                         return;
                     }
                     String url = bridge.getRequestUrl(req);
-                    if (!OkHttpBridge.isGraphQlApiUrl(url)) {
+                    boolean isGql = OkHttpBridge.isGraphQlApiUrl(url);
+                    boolean isRestFav = isRestFavoriteUrl(url);
+                    if (!isGql && !isRestFav) {
                         return;
                     }
+                    String method = bridge.getRequestMethod(req);
+                    String body = "POST".equalsIgnoreCase(method) ? bridge.readRequestBodySafely(req) : "";
                     String op = OkHttpBridge.extractGraphQlOperation(url).toLowerCase(Locale.ROOT);
-                    if (isUnfavoriteOp(op)) {
-                        if (!guardUnfavorite) {
-                            return;
+                    if (op.isEmpty() && isGql) {
+                        String fromBody = GraphQlLikePatcher.extractOperationName(body);
+                        if (fromBody.isEmpty()) {
+                            fromBody = GraphQlLikePatcher.extractOperationName(url);
                         }
-                        long tid = extractIdFromRequest(req, url);
-                        if (tid > 0 && patchedIds.contains(tid)) {
+                        op = fromBody.toLowerCase(Locale.ROOT);
+                    }
+                    boolean unfav = isUnfavoriteOp(op) || isRestUnfavoriteUrl(url);
+                    boolean fav = !unfav && (isFavoriteOp(op) || isRestFavoriteCreateUrl(url));
+                    long tid = (unfav || fav) ? extractIdFromPayload(body, url) : -1L;
+
+                    String action = "IGNORED";
+                    if (unfav) {
+                        if (guardUnfavorite && tid > 0 && patchedIds.contains(tid)) {
                             param.setObjectExtra(EXTRA_BLOCKED, Boolean.TRUE);
                             param.setResult(bridge.buildBlockedUnfavoriteResponse(req));
                             unfavBlocked.incrementAndGet();
@@ -232,12 +244,25 @@ public final class HookRuntime {
                                 showToastMsg("已保护历史归档点赞，阻止误取消");
                             }
                             scheduleReportStats();
+                            action = "BLOCKED";
+                        } else if (!guardUnfavorite) {
+                            action = "GUARD_OFF";
+                        } else {
+                            action = "NOT_IN_PATCHED";
                         }
-                    } else if (isFavoriteOp(op)) {
-                        long tid = extractIdFromRequest(req, url);
-                        if (tid > 0) {
-                            param.setObjectExtra(EXTRA_FAV_ID, Long.valueOf(tid));
-                        }
+                    } else if (fav && tid > 0) {
+                        param.setObjectExtra(EXTRA_FAV_ID, Long.valueOf(tid));
+                        action = "FAV_TRACKED";
+                    }
+
+                    if ("POST".equalsIgnoreCase(method)) {
+                        String err = bridge.getLastReqReadError();
+                        XposedBridge.log(TAG + ": POST " + stripQuery(url)
+                                + " op=" + (op.isEmpty() ? "-" : op)
+                                + " bodyLen=" + body.length()
+                                + " tid=" + tid
+                                + " action=" + action
+                                + (err.isEmpty() ? "" : " reqErr=" + err));
                     }
                 } catch (Throwable t) {
                     lastError = "beforeHook: " + t.getClass().getSimpleName();
@@ -267,6 +292,7 @@ public final class HookRuntime {
                             if (pushLikes) {
                                 likesPushed.incrementAndGet();
                                 pushLikeToProvider(favId);
+                                XposedBridge.log(TAG + ": pushed new like " + favId + " (http " + code + ")");
                             }
                             scheduleReportStats();
                         }
@@ -306,18 +332,39 @@ public final class HookRuntime {
         return "unfavoritemutation".equals(op)
                 || "unfavoritetweet".equals(op)
                 || "unfavoritepost".equals(op)
-                || "destroyfavorite".equals(op);
+                || "destroyfavorite".equals(op)
+                || "unfavorite_tweet".equals(op);
     }
 
     private static boolean isFavoriteOp(String op) {
         return "favoritemutation".equals(op)
                 || "favoritetweet".equals(op)
                 || "favoritepost".equals(op)
-                || "createfavorite".equals(op);
+                || "createfavorite".equals(op)
+                || "favorite_tweet".equals(op);
     }
 
-    private long extractIdFromRequest(Object req, String url) {
-        String body = bridge.readRequestBodySafely(req);
+    private static boolean isRestFavoriteUrl(String url) {
+        return isRestFavoriteCreateUrl(url) || isRestUnfavoriteUrl(url);
+    }
+
+    private static boolean isRestFavoriteCreateUrl(String url) {
+        return url != null && url.contains("/1.1/favorites/create.json");
+    }
+
+    private static boolean isRestUnfavoriteUrl(String url) {
+        return url != null && url.contains("/1.1/favorites/destroy.json");
+    }
+
+    private static String stripQuery(String url) {
+        if (url == null) {
+            return "";
+        }
+        int q = url.indexOf('?');
+        return q >= 0 ? url.substring(0, q) : url;
+    }
+
+    private static long extractIdFromPayload(String body, String url) {
         long id = GraphQlLikePatcher.extractTweetId(body);
         if (id > 0) {
             return id;

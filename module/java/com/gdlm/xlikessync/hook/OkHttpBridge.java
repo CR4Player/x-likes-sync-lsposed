@@ -27,10 +27,12 @@ public final class OkHttpBridge {
     private final Method realCallRequestMethod;
 
     private final Method requestUrlMethod;
+    private final Method requestMethodMethod;
     private final Method requestBodyMethod;
 
     private final Method bodyWriteToMethod;
     private final Method bodyIsOneShotMethod;
+    private final Method bodyContentLengthMethod;
     private final Class<?> sinkType;
     private final Class<?> bufferClass;
     private final Constructor<?> bufferCtor;
@@ -40,6 +42,7 @@ public final class OkHttpBridge {
     private final int bufferReaderKind; // 1=InputStream, 2=byte[], 3=String
     private final int captureMode;      // 0=none, 1=ctor, 2=unsafe, 3=proxy
     private final String reqReaderDiag;
+    private volatile String lastReqReadError = "";
 
     private final Method responseRequestMethod;
     private final Method responseCodeMethod;
@@ -81,11 +84,13 @@ public final class OkHttpBridge {
         realCallRequestMethod = realCallClass.getMethod("request");
 
         requestUrlMethod = requestClass.getMethod("url");
+        requestMethodMethod = requestClass.getMethod("method");
         requestBodyMethod = requestClass.getMethod("body");
 
         // Resolve okio (obfuscated in X 12.x) structurally inside try/catch so failure never aborts init.
         Method writeTo = null;
         Method oneShot = null;
+        Method bodyLenM = null;
         Class<?> sink = null;
         Class<?> bufCls = null;
         Constructor<?> bufCtor = null;
@@ -99,6 +104,10 @@ public final class OkHttpBridge {
             writeTo = findMethodByNameAndParamCount(requestBodyClass, "writeTo", 1);
             try {
                 oneShot = requestBodyClass.getMethod("isOneShot");
+            } catch (NoSuchMethodException ignored) {
+            }
+            try {
+                bodyLenM = requestBodyClass.getMethod("contentLength");
             } catch (NoSuchMethodException ignored) {
             }
             if (writeTo != null) {
@@ -166,6 +175,7 @@ public final class OkHttpBridge {
 
         bodyWriteToMethod = writeTo;
         bodyIsOneShotMethod = oneShot;
+        bodyContentLengthMethod = bodyLenM;
         sinkType = sink;
         bufferClass = bufCls;
         bufferCtor = bufCtor;
@@ -321,8 +331,21 @@ public final class OkHttpBridge {
         return reqReaderDiag;
     }
 
+    public String getLastReqReadError() {
+        return lastReqReadError;
+    }
+
     public Object getCallRequest(Object realCall) throws Exception {
         return realCallRequestMethod.invoke(realCall);
+    }
+
+    public String getRequestMethod(Object request) {
+        try {
+            Object m = requestMethodMethod.invoke(request);
+            return m instanceof String ? (String) m : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
     }
 
     public String getRequestUrl(Object request) throws Exception {
@@ -344,8 +367,21 @@ public final class OkHttpBridge {
         if (url == null) {
             return false;
         }
-        return url.startsWith("https://api.x.com/graphql/")
-                || url.startsWith("https://api.twitter.com/graphql/");
+        return matchesApiPrefix(url, "https://api.x.com/graphql")
+                || matchesApiPrefix(url, "https://api.twitter.com/graphql")
+                || matchesApiPrefix(url, "https://x.com/i/api/graphql")
+                || matchesApiPrefix(url, "https://twitter.com/i/api/graphql");
+    }
+
+    private static boolean matchesApiPrefix(String url, String prefix) {
+        if (!url.startsWith(prefix)) {
+            return false;
+        }
+        if (url.length() == prefix.length()) {
+            return true;
+        }
+        char next = url.charAt(prefix.length());
+        return next == '/' || next == '?';
     }
 
     public static String extractGraphQlOperation(String url) {
@@ -355,7 +391,11 @@ public final class OkHttpBridge {
         int q = url.indexOf('?');
         String path = q >= 0 ? url.substring(0, q) : url;
         int slash = path.lastIndexOf('/');
-        return slash >= 0 && slash + 1 < path.length() ? path.substring(slash + 1) : "";
+        if (slash < 0 || slash + 1 >= path.length()) {
+            return "";
+        }
+        String seg = path.substring(slash + 1);
+        return "graphql".equalsIgnoreCase(seg) ? "" : seg;
     }
 
     public String readRequestBodySafely(Object request) {
@@ -373,32 +413,58 @@ public final class OkHttpBridge {
                     return "";
                 }
             }
+            long expectedLen = -1L;
+            if (bodyContentLengthMethod != null) {
+                try {
+                    expectedLen = ((Long) bodyContentLengthMethod.invoke(body)).longValue();
+                } catch (Throwable ignored) {
+                }
+            }
+
+            String out = "";
             if (captureMode == 1 || captureMode == 2) {
-                Object buffer = (captureMode == 1)
-                        ? bufferCtor.newInstance()
-                        : unsafeAllocateMethod.invoke(unsafeInstance, bufferClass);
-                bodyWriteToMethod.invoke(body, buffer);
-                Object res = bufferReaderMethod.invoke(buffer);
-                if (bufferReaderKind == 1 && res instanceof InputStream) {
-                    try (InputStream is = (InputStream) res) {
-                        return readUtf8Capped(is);
+                try {
+                    Object buffer = (captureMode == 1)
+                            ? bufferCtor.newInstance()
+                            : unsafeAllocateMethod.invoke(unsafeInstance, bufferClass);
+                    bodyWriteToMethod.invoke(body, buffer);
+                    Object res = bufferReaderMethod.invoke(buffer);
+                    if (bufferReaderKind == 1 && res instanceof InputStream) {
+                        try (InputStream is = (InputStream) res) {
+                            out = readUtf8Capped(is);
+                        }
+                    } else if (bufferReaderKind == 2 && res instanceof byte[]) {
+                        byte[] bytes = (byte[]) res;
+                        int len = Math.min(bytes.length, MAX_REQ_BODY_BYTES);
+                        out = new String(bytes, 0, len, StandardCharsets.UTF_8);
+                    } else if (bufferReaderKind == 3 && res instanceof String) {
+                        out = (String) res;
                     }
+                    lastReqReadError = "";
+                } catch (Throwable modeErr) {
+                    lastReqReadError = "m" + captureMode + ":" + modeErr.getClass().getSimpleName()
+                            + ":" + modeErr.getMessage();
+                    out = "";
                 }
-                if (bufferReaderKind == 2 && res instanceof byte[]) {
-                    byte[] bytes = (byte[]) res;
-                    int len = Math.min(bytes.length, MAX_REQ_BODY_BYTES);
-                    return new String(bytes, 0, len, StandardCharsets.UTF_8);
+                if (!out.isEmpty() || expectedLen == 0L) {
+                    return out;
                 }
-                if (bufferReaderKind == 3 && res instanceof String) {
-                    return (String) res;
-                }
-                return "";
             }
-            if (captureMode == 3 && sinkType != null) {
-                return readViaSinkProxy(body);
+            if (sinkType != null && sinkType.isInterface()) {
+                try {
+                    out = readViaSinkProxy(body);
+                    if (!out.isEmpty()) {
+                        lastReqReadError = "";
+                    }
+                    return out;
+                } catch (Throwable proxyErr) {
+                    lastReqReadError = "m3:" + proxyErr.getClass().getSimpleName()
+                            + ":" + proxyErr.getMessage();
+                }
             }
-            return "";
-        } catch (Throwable ignored) {
+            return out;
+        } catch (Throwable t) {
+            lastReqReadError = t.getClass().getSimpleName() + ":" + t.getMessage();
             return "";
         }
     }
@@ -514,8 +580,10 @@ public final class OkHttpBridge {
         }
         String mtStr = mediaType.toString();
         int semi = mtStr.indexOf(';');
-        String mime = (semi >= 0 ? mtStr.substring(0, semi) : mtStr).trim();
-        if (!"application/json".equalsIgnoreCase(mime)) {
+        String mime = (semi >= 0 ? mtStr.substring(0, semi) : mtStr).trim().toLowerCase(java.util.Locale.ROOT);
+        if (!"application/json".equals(mime)
+                && !"application/graphql-response+json".equals(mime)
+                && !mime.endsWith("+json")) {
             return null;
         }
         long len = ((Long) respBodyContentLengthMethod.invoke(origBody)).longValue();

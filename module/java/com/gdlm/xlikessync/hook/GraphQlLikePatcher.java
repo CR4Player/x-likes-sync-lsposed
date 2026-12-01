@@ -15,19 +15,55 @@ import java.util.regex.Pattern;
 /**
  * Pure JSON & GraphQL payload helper:
  * - Patches favorited=false -> true only on tweet objects whose own rest_id/id_str matches.
- * - Extracts tweet_id from FavoriteMutation / UnfavoriteMutation requests.
+ * - Extracts operationName and tweet_id from FavoriteMutation / UnfavoriteMutation requests.
  */
 public final class GraphQlLikePatcher {
 
     private static final int MAX_DEPTH = 64;
     private static final Pattern REQ_TWEET_ID_RE =
             Pattern.compile("\"(?:tweet_id|post_id)\"\\s*:\\s*\"?(\\d{5,25})\"?");
+    private static final Pattern FORM_ID_RE =
+            Pattern.compile("(?:^|[?&])id=(\\d{5,25})(?:&|$)");
+    private static final Pattern OP_NAME_RE =
+            Pattern.compile("\"operationName\"\\s*:\\s*\"([A-Za-z0-9_]+)\"");
 
     public interface IdLookup {
         boolean contains(long id);
     }
 
     private GraphQlLikePatcher() {
+    }
+
+    public static String extractOperationName(String bodyOrQuery) {
+        if (bodyOrQuery == null || bodyOrQuery.isEmpty()) {
+            return "";
+        }
+        String direct = matchOpName(bodyOrQuery);
+        if (!direct.isEmpty()) {
+            return direct;
+        }
+        if (bodyOrQuery.indexOf('%') >= 0) {
+            try {
+                String decoded = URLDecoder.decode(bodyOrQuery, StandardCharsets.UTF_8.name());
+                return matchOpName(decoded);
+            } catch (Throwable ignored) {
+            }
+        }
+        return "";
+    }
+
+    private static String matchOpName(String text) {
+        Matcher m = OP_NAME_RE.matcher(text);
+        if (m.find()) {
+            return m.group(1);
+        }
+        if (text.contains("UnfavoriteMutation") || text.contains("unfavorite_tweet")) {
+            return "UnfavoriteMutation";
+        }
+        if (text.contains("FavoriteMutation") || text.contains("favorite_tweet")) {
+            return "FavoriteMutation";
+        }
+        return "";
     }
 
     public static long extractTweetId(String bodyOrQuery) {
@@ -52,6 +88,10 @@ public final class GraphQlLikePatcher {
         Matcher m = REQ_TWEET_ID_RE.matcher(text);
         if (m.find()) {
             return IdStore.parsePositiveLong(m.group(1));
+        }
+        Matcher f = FORM_ID_RE.matcher(text);
+        if (f.find()) {
+            return IdStore.parsePositiveLong(f.group(1));
         }
         return -1L;
     }
