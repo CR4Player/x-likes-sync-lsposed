@@ -1,0 +1,494 @@
+package com.gdlm.xlikessync
+
+import android.content.Intent
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import com.gdlm.xlikessync.ui.OverviewTab
+import com.gdlm.xlikessync.ui.SettingsTab
+import com.gdlm.xlikessync.ui.SyncTab
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.theme.ColorSchemeMode
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.ThemeController
+import top.yukonga.miuix.kmp.theme.darkColorScheme
+import top.yukonga.miuix.kmp.theme.lightColorScheme
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class UiSnapshot(
+    val serverUrl: String = "",
+    val syncToken: String = "",
+    val syncIntervalMin: Int = 30,
+    val enabled: Boolean = true,
+    val guardUnfavorite: Boolean = true,
+    val pushLikes: Boolean = true,
+    val showToast: Boolean = true,
+    val colorMode: Int = 0,
+    val hookActive: Boolean = false,
+    val xVersion: String = "",
+    val hookTarget: String = "",
+    val responsesScanned: Long = 0L,
+    val tweetsPatched: Long = 0L,
+    val unfavBlocked: Long = 0L,
+    val likesPushed: Long = 0L,
+    val patchedCacheSize: Int = 0,
+    val lastError: String = "",
+    val lastHeartbeatTs: Long = 0L,
+    val idsCount: Int = 0,
+    val idsVersion: Long = 0L,
+    val pendingPushCount: Int = 0,
+    val lastSyncTs: Long = 0L,
+    val lastSyncStatus: String = "",
+) {
+    val lastSyncSummary: String
+        get() {
+            val timeStr = if (lastSyncTs > 0L) {
+                SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(lastSyncTs))
+            } else {
+                "尚未同步"
+            }
+            val statusStr = lastSyncStatus.ifBlank { "无记录" }
+            return "$timeStr · $statusStr"
+        }
+}
+
+class SettingsActivity : ComponentActivity() {
+
+    override fun onResume() {
+        super.onResume()
+        BridgeVisibility.grant(this)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val initialColorMode = runCatching {
+            Config.prefs(this).getInt(Config.K_COLOR_MODE, 0)
+        }.getOrDefault(0)
+        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars =
+            !isDarkMode(initialColorMode, systemDark)
+        setContent {
+            XLikesSyncApp(initialColorMode)
+        }
+    }
+}
+
+private fun isDarkMode(colorMode: Int, systemDark: Boolean): Boolean = when (colorMode) {
+    1, 4 -> false
+    2, 5 -> true
+    else -> systemDark
+}
+
+@Composable
+private fun XLikesSyncApp(initialColorMode: Int) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var snapshot by remember { mutableStateOf(loadSnapshot(context).copy(colorMode = initialColorMode)) }
+    var serverInput by rememberSaveable { mutableStateOf(snapshot.serverUrl) }
+    var tokenInput by rememberSaveable { mutableStateOf(snapshot.syncToken) }
+    var syncing by remember { mutableStateOf(false) }
+
+    fun reloadSnapshot() {
+        snapshot = loadSnapshot(context)
+    }
+
+    LaunchedEffect(Unit) {
+        reloadSnapshot()
+        while (true) {
+            delay(3000L)
+            reloadSnapshot()
+        }
+    }
+
+    val colorMode = snapshot.colorMode
+    val darkTheme = isDarkMode(colorMode, isSystemInDarkTheme())
+    val controller = ThemeController(
+        colorSchemeMode = when (colorMode) {
+            1 -> ColorSchemeMode.Light
+            2 -> ColorSchemeMode.Dark
+            3 -> ColorSchemeMode.MonetSystem
+            4 -> ColorSchemeMode.MonetLight
+            5 -> ColorSchemeMode.MonetDark
+            else -> ColorSchemeMode.System
+        },
+        darkColors = darkColorScheme(background = Color.Black),
+        lightColors = lightColorScheme(),
+        isDark = darkTheme,
+    )
+
+    LaunchedEffect(darkTheme) {
+        val window = (context as? ComponentActivity)?.window ?: return@LaunchedEffect
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !darkTheme
+            isAppearanceLightNavigationBars = !darkTheme
+        }
+    }
+
+    fun persistPref(block: android.content.SharedPreferences.Editor.() -> Unit) {
+        Config.prefs(context).edit().apply(block).apply()
+        BridgeVisibility.grant(context)
+        reloadSnapshot()
+    }
+
+    fun saveServerAndToken(showToast: Boolean) {
+        val normalized = Config.normalizeServerUrl(serverInput)
+        val trimmedToken = tokenInput.trim()
+        serverInput = normalized
+        tokenInput = trimmedToken
+        persistPref {
+            putString(Config.K_SERVER_URL, normalized)
+            putString(Config.K_SYNC_TOKEN, trimmedToken)
+        }
+        if (showToast) {
+            Toast.makeText(context, "配置已保存", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun runSync(force: Boolean) {
+        if (syncing) return
+        saveServerAndToken(showToast = false)
+        syncing = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                NasSyncClient.syncNow(context.applicationContext, force)
+            }
+            syncing = false
+            reloadSnapshot()
+            val msg = if (result.ok) {
+                if (result.notModified) "数据已是最新（${result.count} 条）" else "同步完成：${result.count} 条"
+            } else {
+                result.message
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    val likeJsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null || syncing) return@rememberLauncherForActivityResult
+        saveServerAndToken(showToast = false)
+        syncing = true
+        scope.launch {
+            val message = withContext(Dispatchers.IO) {
+                runCatching {
+                    val content = readTextFromUri(context, uri)
+                    val parsedIds = IdStore.parseLikeJsText(content)
+                    if (parsedIds.isEmpty()) {
+                        "未在文件中解析到有效推文 ID"
+                    } else {
+                        val hasServer = Config.normalizeServerUrl(
+                            Config.prefs(context).getString(Config.K_SERVER_URL, "")
+                        ).isNotEmpty()
+                        val res = NasSyncClient.importLocalIds(
+                            context.applicationContext,
+                            parsedIds,
+                            hasServer,
+                        )
+                        "解析 ${parsedIds.size} 条，当前归档 ${res.count} 条（${res.message}）"
+                    }
+                }.getOrElse { err ->
+                    "导入失败：${err.message ?: err.javaClass.simpleName}"
+                }
+            }
+            syncing = false
+            reloadSnapshot()
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    MiuixTheme(controller = controller) {
+        var selectedPage by rememberSaveable { mutableIntStateOf(0) }
+        val pageTitles = listOf("X 永久红心", "同步与归档", "模块设置")
+        val tabLabels = listOf("概览", "同步", "设置")
+        val tabIcons = listOf(Icons.Rounded.Favorite, Icons.Rounded.Sync, Icons.Rounded.Settings)
+        val listStates = List(tabLabels.size) { rememberLazyListState() }
+        val scrollBehaviors = List(tabLabels.size) { MiuixScrollBehavior() }
+        val scrollBehavior = scrollBehaviors[selectedPage]
+
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = pageTitles[selectedPage],
+                    color = MiuixTheme.colorScheme.surface,
+                    scrollBehavior = scrollBehavior,
+                    actions = {
+                        IconButton(onClick = {
+                            reloadSnapshot()
+                            Toast.makeText(context, "状态已刷新", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = "刷新状态",
+                                tint = MiuixTheme.colorScheme.onSurface,
+                            )
+                        }
+                    },
+                )
+            },
+            bottomBar = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 32.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PlainFloatingBar(
+                        page = selectedPage,
+                        labels = tabLabels,
+                        icons = tabIcons,
+                        onSelect = { selectedPage = it },
+                    )
+                }
+            },
+        ) { innerPadding ->
+            LazyColumn(
+                state = listStates[selectedPage],
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MiuixTheme.colorScheme.surface)
+                    .imePadding()
+                    .nestedScroll(scrollBehavior.nestedScrollConnection)
+                    .padding(horizontal = 12.dp),
+                contentPadding = PaddingValues(
+                    top = innerPadding.calculateTopPadding() + 12.dp,
+                    bottom = innerPadding.calculateBottomPadding() + 24.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (selectedPage) {
+                    0 -> OverviewTab(
+                        snapshot = snapshot,
+                        isDark = darkTheme,
+                        isMonet = colorMode >= 3,
+                        onToggleEnabled = { value ->
+                            persistPref { putBoolean(Config.K_ENABLED, value) }
+                        },
+                        onGoSyncTab = { selectedPage = 1 },
+                        onSyncNow = { runSync(force = false) },
+                        onLaunchX = {
+                            val launch = context.packageManager.getLaunchIntentForPackage(Config.TARGET_PKG)
+                            if (launch != null) {
+                                context.startActivity(launch)
+                            } else {
+                                Toast.makeText(context, "未检测到 X 客户端", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    )
+
+                    1 -> SyncTab(
+                        snapshot = snapshot,
+                        serverUrl = serverInput,
+                        syncToken = tokenInput,
+                        syncing = syncing,
+                        onServerUrlChange = { serverInput = it },
+                        onSyncTokenChange = { tokenInput = it },
+                        onSaveConfig = { saveServerAndToken(showToast = true) },
+                        onSyncNow = { runSync(force = false) },
+                        onForceSync = { runSync(force = true) },
+                        onPickLikeJs = { likeJsLauncher.launch(arrayOf("*/*")) },
+                        onSelectInterval = { minutes ->
+                            persistPref { putInt(Config.K_SYNC_INTERVAL_MIN, minutes) }
+                        },
+                    )
+
+                    else -> SettingsTab(
+                        snapshot = snapshot,
+                        onSelectColorMode = { mode ->
+                            persistPref { putInt(Config.K_COLOR_MODE, mode) }
+                        },
+                        onToggleGuardUnfavorite = { value ->
+                            persistPref { putBoolean(Config.K_GUARD_UNFAVORITE, value) }
+                        },
+                        onTogglePushLikes = { value ->
+                            persistPref { putBoolean(Config.K_PUSH_LIKES, value) }
+                        },
+                        onToggleShowToast = { value ->
+                            persistPref { putBoolean(Config.K_SHOW_TOAST, value) }
+                        },
+                        onOpenXAppDetails = {
+                            val intent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${Config.TARGET_PKG}"),
+                            )
+                            runCatching { context.startActivity(intent) }.onFailure {
+                                Toast.makeText(context, "无法打开系统应用设置", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlainFloatingBar(
+    page: Int,
+    labels: List<String>,
+    icons: List<ImageVector>,
+    onSelect: (Int) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .widthIn(max = 420.dp)
+            .fillMaxWidth()
+            .height(64.dp)
+            .clip(CircleShape)
+            .background(MiuixTheme.colorScheme.surfaceContainer)
+            .padding(4.dp)
+            .selectableGroup(),
+    ) {
+        icons.forEachIndexed { index, icon ->
+            val selected = page == index
+            val tint = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) MiuixTheme.colorScheme.onSurface.copy(alpha = 0.1f)
+                        else Color.Transparent
+                    )
+                    .selectable(
+                        selected = selected,
+                        role = Role.Tab,
+                        onClick = { onSelect(index) },
+                    ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+            ) {
+                Icon(icon, contentDescription = labels[index], tint = tint)
+                Text(
+                    text = labels[index],
+                    color = tint,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+private fun loadSnapshot(context: android.content.Context): UiSnapshot {
+    val sp = Config.prefs(context)
+    val st = Config.statsPrefs(context)
+    val idsFile = Config.idsFile(context)
+    var idsCount = sp.getInt(Config.K_IDS_COUNT, 0)
+    if (idsCount == 0 && idsFile.isFile) {
+        idsCount = IdStore.readSortedIds(idsFile).size
+    }
+    return UiSnapshot(
+        serverUrl = sp.getString(Config.K_SERVER_URL, "") ?: "",
+        syncToken = sp.getString(Config.K_SYNC_TOKEN, "") ?: "",
+        syncIntervalMin = sp.getInt(Config.K_SYNC_INTERVAL_MIN, 30),
+        enabled = sp.getBoolean(Config.K_ENABLED, true),
+        guardUnfavorite = sp.getBoolean(Config.K_GUARD_UNFAVORITE, true),
+        pushLikes = sp.getBoolean(Config.K_PUSH_LIKES, true),
+        showToast = sp.getBoolean(Config.K_SHOW_TOAST, true),
+        colorMode = sp.getInt(Config.K_COLOR_MODE, 0),
+        hookActive = st.getBoolean(Config.S_HOOK_ACTIVE, false),
+        xVersion = st.getString(Config.S_X_VERSION, "") ?: "",
+        hookTarget = st.getString(Config.S_HOOK_TARGET, "") ?: "",
+        responsesScanned = st.getLong(Config.S_RESPONSES_SCANNED, 0L),
+        tweetsPatched = st.getLong(Config.S_TWEETS_PATCHED, 0L),
+        unfavBlocked = st.getLong(Config.S_UNFAV_BLOCKED, 0L),
+        likesPushed = st.getLong(Config.S_LIKES_PUSHED, 0L),
+        patchedCacheSize = st.getInt(Config.S_PATCHED_CACHE_SIZE, 0),
+        lastError = st.getString(Config.S_LAST_ERROR, "") ?: "",
+        lastHeartbeatTs = st.getLong(Config.S_LAST_HEARTBEAT_TS, 0L),
+        idsCount = idsCount,
+        idsVersion = sp.getLong(Config.K_IDS_VERSION, 0L),
+        pendingPushCount = Config.getPendingPushIds(sp).size,
+        lastSyncTs = sp.getLong(Config.K_LAST_SYNC_TS, 0L),
+        lastSyncStatus = sp.getString(Config.K_LAST_SYNC_STATUS, "") ?: "",
+    )
+}
+
+private fun readTextFromUri(context: android.content.Context, uri: Uri): String {
+    context.contentResolver.openInputStream(uri)?.use { stream ->
+        BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
+            val sb = StringBuilder()
+            val buf = CharArray(8192)
+            while (true) {
+                val n = reader.read(buf)
+                if (n < 0) break
+                sb.append(buf, 0, n)
+            }
+            return sb.toString()
+        }
+    }
+    throw IllegalStateException("无法读取所选文件")
+}

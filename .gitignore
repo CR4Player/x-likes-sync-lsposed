@@ -1,8 +1,14 @@
-module/build/
-module/dist/
-module/keystore/
+.gradle/
+.idea/
+local.properties
+build/
+app/build/
+dist/
+dist_ci/
+keystore/
 tmp/
 *.jks
 *.apk
+*.idsig
 **/__pycache__/
 .DS_Store

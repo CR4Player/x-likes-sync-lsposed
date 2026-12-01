@@ -32,6 +32,7 @@ public final class Config {
     public static final String K_LAST_SYNC_TS = "last_sync_ts";
     public static final String K_LAST_SYNC_STATUS = "last_sync_status";
     public static final String K_PENDING_PUSH_IDS = "pending_push_ids";
+    public static final String K_COLOR_MODE = "color_mode";
 
     public static final String S_HOOK_ACTIVE = "hook_active";
     public static final String S_X_VERSION = "x_version";
