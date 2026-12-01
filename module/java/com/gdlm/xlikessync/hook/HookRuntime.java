@@ -255,13 +255,17 @@ public final class HookRuntime {
                         action = "FAV_TRACKED";
                     }
 
-                    if ("POST".equalsIgnoreCase(method)) {
+                    if ((fav || unfav) && "POST".equalsIgnoreCase(method)) {
                         String err = bridge.getLastReqReadError();
+                        String preview = (tid <= 0 && !body.isEmpty())
+                                ? " body=" + body.substring(0, Math.min(120, body.length()))
+                                : "";
                         XposedBridge.log(TAG + ": POST " + stripQuery(url)
                                 + " op=" + (op.isEmpty() ? "-" : op)
                                 + " bodyLen=" + body.length()
                                 + " tid=" + tid
                                 + " action=" + action
+                                + preview
                                 + (err.isEmpty() ? "" : " reqErr=" + err));
                     }
                 } catch (Throwable t) {

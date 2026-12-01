@@ -15,17 +15,21 @@ import java.util.regex.Pattern;
 /**
  * Pure JSON & GraphQL payload helper:
  * - Patches favorited=false -> true only on tweet objects whose own rest_id/id_str matches.
- * - Extracts operationName and tweet_id from FavoriteMutation / UnfavoriteMutation requests.
+ * - Extracts operationName and tweet_id from FavoriteMutation / UnfavoriteMutation requests,
+ *   including stringified JSON variables ({"variables":"{\"tweet_id\":\"...\"}"}).
  */
 public final class GraphQlLikePatcher {
 
     private static final int MAX_DEPTH = 64;
-    private static final Pattern REQ_TWEET_ID_RE =
-            Pattern.compile("\"(?:tweet_id|post_id)\"\\s*:\\s*\"?(\\d{5,25})\"?");
+    private static final String[] ID_KEYS = {
+            "tweet_id", "post_id", "tweetId", "postId", "rest_id", "id"
+    };
+    private static final Pattern REQ_TWEET_ID_RE = Pattern.compile(
+            "\\\\?\"(?:tweet_id|post_id|tweetId|postId|rest_id)\\\\?\"\\s*:\\s*(?:\\\\?\")?(\\d{5,25})");
     private static final Pattern FORM_ID_RE =
             Pattern.compile("(?:^|[?&])id=(\\d{5,25})(?:&|$)");
-    private static final Pattern OP_NAME_RE =
-            Pattern.compile("\"operationName\"\\s*:\\s*\"([A-Za-z0-9_]+)\"");
+    private static final Pattern OP_NAME_RE = Pattern.compile(
+            "\\\\?\"operationName\\\\?\"\\s*:\\s*\\\\?\"([A-Za-z0-9_]+)\\\\?\"");
 
     public interface IdLookup {
         boolean contains(long id);
@@ -53,6 +57,17 @@ public final class GraphQlLikePatcher {
     }
 
     private static String matchOpName(String text) {
+        String trimmed = text.trim();
+        if (trimmed.startsWith("{")) {
+            try {
+                JSONObject root = new JSONObject(trimmed);
+                String op = optStringStrict(root, "operationName");
+                if (op != null && !op.trim().isEmpty()) {
+                    return op.trim();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         Matcher m = OP_NAME_RE.matcher(text);
         if (m.find()) {
             return m.group(1);
@@ -85,6 +100,13 @@ public final class GraphQlLikePatcher {
     }
 
     private static long matchTweetId(String text) {
+        String trimmed = text.trim();
+        if (trimmed.startsWith("{")) {
+            long fromJson = extractIdFromJsonPayload(trimmed);
+            if (fromJson > 0) {
+                return fromJson;
+            }
+        }
         Matcher m = REQ_TWEET_ID_RE.matcher(text);
         if (m.find()) {
             return IdStore.parsePositiveLong(m.group(1));
@@ -92,6 +114,43 @@ public final class GraphQlLikePatcher {
         Matcher f = FORM_ID_RE.matcher(text);
         if (f.find()) {
             return IdStore.parsePositiveLong(f.group(1));
+        }
+        return -1L;
+    }
+
+    private static long extractIdFromJsonPayload(String jsonText) {
+        try {
+            JSONObject root = new JSONObject(jsonText);
+            Object vars = root.opt("variables");
+            if (vars instanceof JSONObject) {
+                long v = extractIdFromObject((JSONObject) vars);
+                if (v > 0) {
+                    return v;
+                }
+            } else if (vars instanceof String) {
+                String vStr = ((String) vars).trim();
+                if (vStr.startsWith("{")) {
+                    long v = extractIdFromObject(new JSONObject(vStr));
+                    if (v > 0) {
+                        return v;
+                    }
+                }
+            }
+            return extractIdFromObject(root);
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+
+    private static long extractIdFromObject(JSONObject obj) {
+        if (obj == null) {
+            return -1L;
+        }
+        for (String key : ID_KEYS) {
+            long id = IdStore.parsePositiveLong(optStringStrict(obj, key));
+            if (id > 0) {
+                return id;
+            }
         }
         return -1L;
     }
