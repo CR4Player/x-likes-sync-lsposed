@@ -37,6 +37,9 @@ public final class Config {
     public static final String K_LAST_SYNC_STATUS = "last_sync_status";
     public static final String K_PENDING_PUSH_IDS = "pending_push_ids";
     public static final String K_COLOR_MODE = "color_mode";
+    public static final String K_BLUR_ENABLED = "appearance_blur";
+    public static final String K_FLOATING_BAR = "appearance_floating_bar";
+    public static final String K_UI_SCALE = "appearance_scale";
 
     public static final String K_PROFILE_FILTER_CUSTOM = "profile_filter_custom";
     public static final String K_SELECTED_PROFILE_IDS = "selected_profile_ids";

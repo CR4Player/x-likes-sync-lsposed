@@ -1,13 +1,16 @@
 package com.gdlm.xlikessync.ui
 
+import android.os.Build
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SettingsApplications
 import androidx.compose.runtime.Composable
@@ -18,84 +21,97 @@ import com.gdlm.xlikessync.BuildConfig
 import com.gdlm.xlikessync.UiSnapshot
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
+import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.preference.OverlaySpinnerPreference
-import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+private val SettingsTitleMargin = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
 
 internal fun LazyListScope.SettingsTab(
     snapshot: UiSnapshot,
-    onSelectColorMode: (Int) -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
     onToggleGuardUnfavorite: (Boolean) -> Unit,
     onTogglePushLikes: (Boolean) -> Unit,
     onToggleShowToast: (Boolean) -> Unit,
+    onOpenAppearance: () -> Unit,
     onOpenXAppDetails: () -> Unit,
 ) {
-    item {
-        Card {
-            OverlaySpinnerPreference(
-                title = "界面主题",
-                summary = "支持浅色、AMOLED 纯黑与动态莫奈取色",
-                startAction = { SettingIcon(Icons.Rounded.Palette) },
-                items = listOf(
-                    DropdownItem("跟随系统"),
-                    DropdownItem("浅色模式"),
-                    DropdownItem("深色模式"),
-                    DropdownItem("动态取色 · 跟随系统"),
-                    DropdownItem("动态取色 · 浅色"),
-                    DropdownItem("动态取色 · 深色"),
-                ),
-                selectedIndex = snapshot.colorMode.coerceIn(0, 5),
-                onSelectedIndexChange = onSelectColorMode,
-            )
-        }
-    }
+    item { SmallTitle(text = "模块功能", insideMargin = SettingsTitleMargin) }
 
     item {
         Card {
-            SwitchPreference(
-                title = "保护历史归档点赞，拦截误取消",
-                summary = "点击被本模块补亮的红心触发 UnfavoriteMutation 时拦截请求，防止误删远端记录",
+            SuperSwitch(
+                title = "启用红心修正",
+                summary = "模块总开关；关闭后暂停红心补亮、防误删与点赞回传",
+                startAction = { SettingIcon(Icons.Rounded.Favorite) },
+                checked = snapshot.enabled,
+                onCheckedChange = onToggleEnabled,
+            )
+            SuperSwitch(
+                title = "防误取消历史点赞",
+                summary = "点击已归档红心时拦截取消操作，保护远端记录",
                 startAction = { SettingIcon(Icons.Rounded.Security) },
                 checked = snapshot.guardUnfavorite,
+                enabled = snapshot.enabled,
                 onCheckedChange = onToggleGuardUnfavorite,
             )
-            SwitchPreference(
-                title = "新点赞自动回传 NAS",
-                summary = "在 X App 内正常点赞后写入本地缓存，并自动 POST 到 NAS；离线时排队补传",
+            SuperSwitch(
+                title = "新点赞实时回传",
+                summary = "在 X 点赞后自动 POST 到 NAS，仅限已绑定凭据的账号",
                 startAction = { SettingIcon(Icons.Rounded.CloudUpload) },
                 checked = snapshot.pushLikes,
+                enabled = snapshot.enabled,
                 onCheckedChange = onTogglePushLikes,
             )
-            SwitchPreference(
-                title = "提示拦截与回传通知",
-                summary = "拦截误取消或同步异常时弹出简短 Toast 提示",
+            SuperSwitch(
+                title = "拦截提示 Toast",
+                summary = "阻止误取消操作时弹出简短提示",
                 startAction = { SettingIcon(Icons.Rounded.NotificationsActive) },
                 checked = snapshot.showToast,
+                enabled = snapshot.enabled,
                 onCheckedChange = onToggleShowToast,
             )
         }
     }
 
+    item { SmallTitle(text = "外观与交互", insideMargin = SettingsTitleMargin) }
+
     item {
         Card {
-            BasicComponent(
-                title = "模块版本",
-                summary = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) · Miuix 0.9.3",
-                startAction = { SettingIcon(Icons.Rounded.Info) },
+            ArrowPreference(
+                title = "外观与主题",
+                summary = formatAppearanceSummary(
+                    colorMode = snapshot.colorMode,
+                    blurEnabled = snapshot.blurEnabled,
+                    floatingBar = snapshot.floatingBar,
+                    uiScale = snapshot.uiScale,
+                ),
+                startAction = { SettingIcon(Icons.Rounded.Palette) },
+                onClick = onOpenAppearance,
             )
-            BasicComponent(
-                title = "多模块共存说明",
-                summary = "Re:X 仅作用于客户端 View/布局；XBlocker 在 OkHttp/GraphQL 过滤词条；本模块仅修改 favorited 字段并防误取消，互不冲突。",
-                startAction = { SettingIcon(Icons.Rounded.Layers) },
-            )
+        }
+    }
+
+    item { SmallTitle(text = "系统与关于", insideMargin = SettingsTitleMargin) }
+
+    item {
+        Card {
             ArrowPreference(
                 title = "打开 X 应用信息",
-                summary = "前往系统设置强制停止并重启 X，以应用新的作用域或模块更新",
+                summary = "强行停止并重启 X，以加载新版模块 Hook",
                 startAction = { SettingIcon(Icons.Rounded.SettingsApplications) },
                 onClick = onOpenXAppDetails,
+            )
+            BasicComponent(
+                title = "运行环境",
+                summary = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MODEL}",
+                startAction = { SettingIcon(Icons.Rounded.PhoneAndroid) },
+            )
+            BasicComponent(
+                title = "模块信息",
+                summary = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) · 兼容 Re:X 与 XBlocker",
+                startAction = { SettingIcon(Icons.Rounded.Info) },
             )
         }
     }

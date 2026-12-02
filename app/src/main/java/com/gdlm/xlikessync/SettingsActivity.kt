@@ -3,18 +3,27 @@ package com.gdlm.xlikessync
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,22 +33,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,13 +67,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import com.gdlm.xlikessync.ui.AppearanceScreen
+import com.gdlm.xlikessync.ui.BlurredBar
 import com.gdlm.xlikessync.ui.OverviewTab
 import com.gdlm.xlikessync.ui.SettingsTab
 import com.gdlm.xlikessync.ui.SyncTab
+import com.gdlm.xlikessync.ui.rememberBlurBackdrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -66,17 +86,17 @@ import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+import top.yukonga.miuix.kmp.basic.NavigationBar
+import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TopAppBar
+import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
 import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -90,6 +110,9 @@ data class UiSnapshot(
     val pushLikes: Boolean = true,
     val showToast: Boolean = true,
     val colorMode: Int = 0,
+    val blurEnabled: Boolean = true,
+    val floatingBar: Boolean = true,
+    val uiScale: Float = 1f,
     val hookActive: Boolean = false,
     val xVersion: String = "",
     val hookTarget: String = "",
@@ -108,7 +131,6 @@ data class UiSnapshot(
     val profiles: List<NasSyncClient.ProfileInfo> = emptyList(),
     val profileFilterCustom: Boolean = false,
     val selectedProfileIds: Set<Int> = emptySet(),
-    val importProfileId: Int = 0,
     val lastAccountId: String = "",
     val lastPushStatus: String = "",
 ) {
@@ -162,6 +184,7 @@ private fun XLikesSyncApp(initialColorMode: Int) {
     var serverInput by rememberSaveable { mutableStateOf(snapshot.serverUrl) }
     var tokenInput by rememberSaveable { mutableStateOf(snapshot.syncToken) }
     var syncing by remember { mutableStateOf(false) }
+    var showAppearance by rememberSaveable { mutableStateOf(false) }
 
     fun reloadSnapshot() {
         snapshot = loadSnapshot(context)
@@ -238,47 +261,6 @@ private fun XLikesSyncApp(initialColorMode: Int) {
         }
     }
 
-    val likeJsLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri == null || syncing) return@rememberLauncherForActivityResult
-        saveServerAndToken(showToast = false)
-        syncing = true
-        scope.launch {
-            val message = withContext(Dispatchers.IO) {
-                runCatching {
-                    val content = readTextFromUri(context, uri)
-                    val parsedIds = IdStore.parseLikeJsText(content)
-                    if (parsedIds.isEmpty()) {
-                        "未在文件中解析到有效推文 ID"
-                    } else {
-                        val sp = Config.prefs(context)
-                        val hasServer = Config.normalizeServerUrl(
-                            sp.getString(Config.K_SERVER_URL, "")
-                        ).isNotEmpty()
-                        val cachedProfiles = NasSyncClient.loadCachedProfiles(sp)
-                        val selectedImportId = sp.getInt(Config.K_IMPORT_PROFILE_ID, 0)
-                        val targetProfile = cachedProfiles.firstOrNull { it.id == selectedImportId }
-                            ?: cachedProfiles.firstOrNull { it.identityReady && it.isDefault }
-                            ?: cachedProfiles.firstOrNull { it.identityReady }
-                        val res = NasSyncClient.importLocalIds(
-                            context.applicationContext,
-                            parsedIds,
-                            hasServer,
-                            targetProfile,
-                        )
-                        "解析 ${parsedIds.size} 条，当前归档 ${res.count} 条（${res.message}）"
-                    }
-                }.getOrElse { err ->
-                    "导入失败：${err.message ?: err.javaClass.simpleName}"
-                }
-            }
-            syncing = false
-            reloadSnapshot()
-            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-        }
-    }
-
     fun refreshProfiles() {
         if (syncing) return
         saveServerAndToken(showToast = false)
@@ -293,143 +275,291 @@ private fun XLikesSyncApp(initialColorMode: Int) {
         }
     }
 
-    MiuixTheme(controller = controller) {
-        var selectedPage by rememberSaveable { mutableIntStateOf(0) }
-        val pageTitles = listOf("X 永久红心", "同步与归档", "模块设置")
-        val tabLabels = listOf("概览", "同步", "设置")
-        val tabIcons = listOf(Icons.Rounded.Favorite, Icons.Rounded.Sync, Icons.Rounded.Settings)
-        val listStates = List(tabLabels.size) { rememberLazyListState() }
-        val scrollBehaviors = List(tabLabels.size) { MiuixScrollBehavior() }
-        val scrollBehavior = scrollBehaviors[selectedPage]
+    val baseDensity = LocalDensity.current
+    val scaledDensity = remember(baseDensity, snapshot.uiScale) {
+        val factor = snapshot.uiScale.coerceIn(0.8f, 1.1f)
+        Density(baseDensity.density * factor, baseDensity.fontScale)
+    }
 
-        Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = pageTitles[selectedPage],
-                    color = MiuixTheme.colorScheme.surface,
-                    scrollBehavior = scrollBehavior,
-                    actions = {
-                        IconButton(onClick = {
-                            reloadSnapshot()
-                            Toast.makeText(context, "状态已刷新", Toast.LENGTH_SHORT).show()
-                        }) {
-                            Icon(
-                                Icons.Rounded.Refresh,
-                                contentDescription = "刷新状态",
-                                tint = MiuixTheme.colorScheme.onSurface,
-                            )
-                        }
-                    },
-                )
-            },
-            bottomBar = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 32.dp, vertical = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    PlainFloatingBar(
-                        page = selectedPage,
-                        labels = tabLabels,
-                        icons = tabIcons,
-                        onSelect = { selectedPage = it },
+    CompositionLocalProvider(LocalDensity provides scaledDensity) {
+        MiuixTheme(controller = controller) {
+            val pageTitles = listOf("X 永久红心", "同步与归档", "模块设置")
+            val tabLabels = listOf("概览", "同步", "设置")
+            val tabIcons = listOf(Icons.Rounded.Favorite, Icons.Rounded.Sync, Icons.Rounded.Settings)
+            val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabLabels.size })
+            val listStates = List(tabLabels.size) { rememberLazyListState() }
+            val scrollBehaviors = List(tabLabels.size) { MiuixScrollBehavior() }
+            val appearanceListState = rememberLazyListState()
+            val appearanceScrollBehavior = MiuixScrollBehavior()
+
+            BackHandler(enabled = showAppearance) {
+                showAppearance = false
+            }
+
+            fun navigateToPage(target: Int) {
+                if (target !in tabLabels.indices) return
+                scope.launch {
+                    pagerState.animateScrollToPage(
+                        page = target,
+                        animationSpec = tween(durationMillis = 280),
                     )
                 }
-            },
-        ) { innerPadding ->
-            LazyColumn(
-                state = listStates[selectedPage],
+            }
+
+            AnimatedContent(
+                targetState = showAppearance,
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MiuixTheme.colorScheme.surface)
-                    .imePadding()
-                    .nestedScroll(scrollBehavior.nestedScrollConnection)
-                    .padding(horizontal = 12.dp),
-                contentPadding = PaddingValues(
-                    top = innerPadding.calculateTopPadding() + 12.dp,
-                    bottom = innerPadding.calculateBottomPadding() + 24.dp,
-                ),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                when (selectedPage) {
-                    0 -> OverviewTab(
-                        snapshot = snapshot,
-                        isDark = darkTheme,
-                        isMonet = colorMode >= 3,
-                        onToggleEnabled = { value ->
-                            persistPref { putBoolean(Config.K_ENABLED, value) }
-                        },
-                        onGoSyncTab = { selectedPage = 1 },
-                        onSyncNow = { runSync(force = false) },
-                        onLaunchX = {
-                            val launch = context.packageManager.getLaunchIntentForPackage(Config.TARGET_PKG)
-                            if (launch != null) {
-                                context.startActivity(launch)
-                            } else {
-                                Toast.makeText(context, "未检测到 X 客户端", Toast.LENGTH_SHORT).show()
+                    .background(MiuixTheme.colorScheme.surface),
+                transitionSpec = {
+                    if (targetState) {
+                        (slideInHorizontally(animationSpec = tween(260)) { it / 3 } +
+                            fadeIn(animationSpec = tween(220))) togetherWith
+                            (slideOutHorizontally(animationSpec = tween(260)) { -it / 5 } +
+                                fadeOut(animationSpec = tween(180)))
+                    } else {
+                        (slideInHorizontally(animationSpec = tween(260)) { -it / 5 } +
+                            fadeIn(animationSpec = tween(220))) togetherWith
+                            (slideOutHorizontally(animationSpec = tween(260)) { it / 3 } +
+                                fadeOut(animationSpec = tween(180)))
+                    }
+                },
+                label = "rootNavigation",
+            ) { onAppearancePage ->
+                if (onAppearancePage) {
+                    val backdrop = rememberBlurBackdrop(snapshot.blurEnabled)
+                    val surfaceColor = MiuixTheme.colorScheme.surface
+                    Scaffold(
+                        topBar = {
+                            BlurredBar(backdrop) {
+                                TopAppBar(
+                                    title = "外观与主题",
+                                    color = if (backdrop != null) Color.Transparent else surfaceColor,
+                                    scrollBehavior = appearanceScrollBehavior,
+                                    navigationIcon = {
+                                        IconButton(onClick = { showAppearance = false }) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                                contentDescription = "返回设置",
+                                                tint = MiuixTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                    },
+                                )
                             }
                         },
-                    )
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
+                        ) {
+                            LazyColumn(
+                                state = appearanceListState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(surfaceColor)
+                                    .imePadding()
+                                    .nestedScroll(appearanceScrollBehavior.nestedScrollConnection)
+                                    .padding(horizontal = 12.dp),
+                                contentPadding = PaddingValues(
+                                    top = innerPadding.calculateTopPadding() + 8.dp,
+                                    bottom = innerPadding.calculateBottomPadding() + 28.dp,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                AppearanceScreen(
+                                    colorMode = snapshot.colorMode,
+                                    isDark = darkTheme,
+                                    blurEnabled = snapshot.blurEnabled,
+                                    floatingBar = snapshot.floatingBar,
+                                    uiScale = snapshot.uiScale,
+                                    onSelectColorMode = { mode ->
+                                        persistPref { putInt(Config.K_COLOR_MODE, mode) }
+                                    },
+                                    onToggleBlur = { enabled ->
+                                        persistPref { putBoolean(Config.K_BLUR_ENABLED, enabled) }
+                                    },
+                                    onToggleFloatingBar = { enabled ->
+                                        persistPref { putBoolean(Config.K_FLOATING_BAR, enabled) }
+                                    },
+                                    onChangeUiScale = { scale ->
+                                        persistPref { putFloat(Config.K_UI_SCALE, scale) }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val backdrop = rememberBlurBackdrop(snapshot.blurEnabled)
+                    val surfaceColor = MiuixTheme.colorScheme.surface
+                    val currentPage = pagerState.currentPage
+                    val currentScroll = scrollBehaviors[currentPage]
 
-                    1 -> SyncTab(
-                        snapshot = snapshot,
-                        serverUrl = serverInput,
-                        syncToken = tokenInput,
-                        syncing = syncing,
-                        onServerUrlChange = { serverInput = it },
-                        onSyncTokenChange = { tokenInput = it },
-                        onSaveConfig = { saveServerAndToken(showToast = true) },
-                        onSyncNow = { runSync(force = false) },
-                        onForceSync = { runSync(force = true) },
-                        onPickLikeJs = { likeJsLauncher.launch(arrayOf("*/*")) },
-                        onSelectInterval = { minutes ->
-                            persistPref { putInt(Config.K_SYNC_INTERVAL_MIN, minutes) }
+                    Scaffold(
+                        topBar = {
+                            BlurredBar(backdrop) {
+                                TopAppBar(
+                                    title = pageTitles[currentPage],
+                                    color = if (backdrop != null) Color.Transparent else surfaceColor,
+                                    scrollBehavior = currentScroll,
+                                    actions = {
+                                        IconButton(onClick = {
+                                            reloadSnapshot()
+                                            Toast.makeText(context, "状态已刷新", Toast.LENGTH_SHORT).show()
+                                        }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = "刷新状态",
+                                                tint = MiuixTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                    },
+                                )
+                            }
                         },
-                        onRefreshProfiles = { refreshProfiles() },
-                        onToggleProfileFilter = { profileId, checked ->
-                            val curSet = if (snapshot.profileFilterCustom) {
-                                snapshot.selectedProfileIds
+                        bottomBar = {
+                            if (snapshot.floatingBar) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .navigationBarsPadding()
+                                        .padding(horizontal = 32.dp, vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    PlainFloatingBar(
+                                        pagerState = pagerState,
+                                        labels = tabLabels,
+                                        icons = tabIcons,
+                                        blurActive = snapshot.blurEnabled && Build.VERSION.SDK_INT >= 33,
+                                        onSelect = ::navigateToPage,
+                                    )
+                                }
                             } else {
-                                snapshot.profiles.map { it.id }.toSet()
-                            }
-                            val nextSet = if (checked) curSet + profileId else curSet - profileId
-                            persistPref {
-                                putBoolean(Config.K_PROFILE_FILTER_CUSTOM, true)
-                                putString(Config.K_SELECTED_PROFILE_IDS, Config.formatProfileIdCsv(nextSet))
-                                putString(Config.K_ETAG, "")
+                                BlurredBar(backdrop) {
+                                    NavigationBar(
+                                        color = if (backdrop != null) Color.Transparent else surfaceColor,
+                                    ) {
+                                        tabIcons.forEachIndexed { index, navIcon ->
+                                            NavigationBarItem(
+                                                modifier = Modifier.weight(1f),
+                                                selected = currentPage == index,
+                                                onClick = { navigateToPage(index) },
+                                                icon = navIcon,
+                                                label = tabLabels[index],
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         },
-                        onSelectImportProfile = { profileId ->
-                            persistPref { putInt(Config.K_IMPORT_PROFILE_ID, profileId) }
-                        },
-                    )
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
+                        ) {
+                            HorizontalPager(
+                                state = pagerState,
+                                beyondViewportPageCount = 1,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(surfaceColor),
+                            ) { page ->
+                                LazyColumn(
+                                    state = listStates[page],
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .imePadding()
+                                        .nestedScroll(scrollBehaviors[page].nestedScrollConnection)
+                                        .padding(horizontal = 12.dp),
+                                    contentPadding = PaddingValues(
+                                        top = innerPadding.calculateTopPadding() + 12.dp,
+                                        bottom = innerPadding.calculateBottomPadding() + 24.dp,
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    when (page) {
+                                        0 -> OverviewTab(
+                                            snapshot = snapshot,
+                                            isDark = darkTheme,
+                                            isMonet = colorMode >= 3,
+                                            onGoSyncTab = { navigateToPage(1) },
+                                            onGoSettingsTab = { navigateToPage(2) },
+                                            onSyncNow = { runSync(force = false) },
+                                            onLaunchX = {
+                                                val launch = context.packageManager
+                                                    .getLaunchIntentForPackage(Config.TARGET_PKG)
+                                                if (launch != null) {
+                                                    context.startActivity(launch)
+                                                } else {
+                                                    Toast.makeText(context, "未检测到 X 客户端", Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                        )
 
-                    else -> SettingsTab(
-                        snapshot = snapshot,
-                        onSelectColorMode = { mode ->
-                            persistPref { putInt(Config.K_COLOR_MODE, mode) }
-                        },
-                        onToggleGuardUnfavorite = { value ->
-                            persistPref { putBoolean(Config.K_GUARD_UNFAVORITE, value) }
-                        },
-                        onTogglePushLikes = { value ->
-                            persistPref { putBoolean(Config.K_PUSH_LIKES, value) }
-                        },
-                        onToggleShowToast = { value ->
-                            persistPref { putBoolean(Config.K_SHOW_TOAST, value) }
-                        },
-                        onOpenXAppDetails = {
-                            val intent = Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.parse("package:${Config.TARGET_PKG}"),
-                            )
-                            runCatching { context.startActivity(intent) }.onFailure {
-                                Toast.makeText(context, "无法打开系统应用设置", Toast.LENGTH_SHORT).show()
+                                        1 -> SyncTab(
+                                            snapshot = snapshot,
+                                            serverUrl = serverInput,
+                                            syncToken = tokenInput,
+                                            syncing = syncing,
+                                            onServerUrlChange = { serverInput = it },
+                                            onSyncTokenChange = { tokenInput = it },
+                                            onSaveConfig = { saveServerAndToken(showToast = true) },
+                                            onSyncNow = { runSync(force = false) },
+                                            onForceSync = { runSync(force = true) },
+                                            onSelectInterval = { minutes ->
+                                                persistPref { putInt(Config.K_SYNC_INTERVAL_MIN, minutes) }
+                                            },
+                                            onRefreshProfiles = { refreshProfiles() },
+                                            onToggleProfileFilter = { profileId, checked ->
+                                                val curSet = if (snapshot.profileFilterCustom) {
+                                                    snapshot.selectedProfileIds
+                                                } else {
+                                                    snapshot.profiles.map { it.id }.toSet()
+                                                }
+                                                val nextSet = if (checked) curSet + profileId else curSet - profileId
+                                                persistPref {
+                                                    putBoolean(Config.K_PROFILE_FILTER_CUSTOM, true)
+                                                    putString(
+                                                        Config.K_SELECTED_PROFILE_IDS,
+                                                        Config.formatProfileIdCsv(nextSet),
+                                                    )
+                                                    putString(Config.K_ETAG, "")
+                                                }
+                                            },
+                                        )
+
+                                        else -> SettingsTab(
+                                            snapshot = snapshot,
+                                            onToggleEnabled = { value ->
+                                                persistPref { putBoolean(Config.K_ENABLED, value) }
+                                            },
+                                            onToggleGuardUnfavorite = { value ->
+                                                persistPref { putBoolean(Config.K_GUARD_UNFAVORITE, value) }
+                                            },
+                                            onTogglePushLikes = { value ->
+                                                persistPref { putBoolean(Config.K_PUSH_LIKES, value) }
+                                            },
+                                            onToggleShowToast = { value ->
+                                                persistPref { putBoolean(Config.K_SHOW_TOAST, value) }
+                                            },
+                                            onOpenAppearance = { showAppearance = true },
+                                            onOpenXAppDetails = {
+                                                val intent = Intent(
+                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                    Uri.parse("package:${Config.TARGET_PKG}"),
+                                                )
+                                                runCatching { context.startActivity(intent) }.onFailure {
+                                                    Toast.makeText(context, "无法打开系统应用设置", Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
                             }
-                        },
-                    )
+                        }
+                    }
                 }
             }
         }
@@ -438,49 +568,75 @@ private fun XLikesSyncApp(initialColorMode: Int) {
 
 @Composable
 private fun PlainFloatingBar(
-    page: Int,
+    pagerState: PagerState,
     labels: List<String>,
     icons: List<ImageVector>,
+    blurActive: Boolean,
     onSelect: (Int) -> Unit,
 ) {
-    Row(
+    val barBg = if (blurActive) {
+        MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f)
+    } else {
+        MiuixTheme.colorScheme.surfaceContainer
+    }
+    BoxWithConstraints(
         modifier = Modifier
             .widthIn(max = 420.dp)
             .fillMaxWidth()
             .height(64.dp)
             .clip(CircleShape)
-            .background(MiuixTheme.colorScheme.surfaceContainer)
+            .background(barBg)
+            .border(
+                width = 0.5.dp,
+                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                shape = CircleShape,
+            )
             .padding(4.dp)
             .selectableGroup(),
     ) {
-        icons.forEachIndexed { index, icon ->
-            val selected = page == index
-            val tint = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(
-                        if (selected) MiuixTheme.colorScheme.onSurface.copy(alpha = 0.1f)
-                        else Color.Transparent
+        val tabWidth = maxWidth / icons.size.coerceAtLeast(1)
+        val fraction = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+            .coerceIn(0f, (icons.size - 1).coerceAtLeast(0).toFloat())
+
+        Box(
+            modifier = Modifier
+                .offset(x = tabWidth * fraction)
+                .width(tabWidth)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.1f)),
+        )
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            icons.forEachIndexed { index, navIcon ->
+                val selected = pagerState.currentPage == index
+                val tint = if (selected) {
+                    MiuixTheme.colorScheme.primary
+                } else {
+                    MiuixTheme.colorScheme.onSurface
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .selectable(
+                            selected = selected,
+                            role = Role.Tab,
+                            onClick = { onSelect(index) },
+                        ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                ) {
+                    Icon(navIcon, contentDescription = labels[index], tint = tint)
+                    Text(
+                        text = labels[index],
+                        color = tint,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 1,
                     )
-                    .selectable(
-                        selected = selected,
-                        role = Role.Tab,
-                        onClick = { onSelect(index) },
-                    ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-            ) {
-                Icon(icon, contentDescription = labels[index], tint = tint)
-                Text(
-                    text = labels[index],
-                    color = tint,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
-                    maxLines = 1,
-                )
+                }
             }
         }
     }
@@ -503,6 +659,9 @@ private fun loadSnapshot(context: android.content.Context): UiSnapshot {
         pushLikes = sp.getBoolean(Config.K_PUSH_LIKES, true),
         showToast = sp.getBoolean(Config.K_SHOW_TOAST, true),
         colorMode = sp.getInt(Config.K_COLOR_MODE, 0),
+        blurEnabled = sp.getBoolean(Config.K_BLUR_ENABLED, true),
+        floatingBar = sp.getBoolean(Config.K_FLOATING_BAR, true),
+        uiScale = sp.getFloat(Config.K_UI_SCALE, 1f).coerceIn(0.8f, 1.1f),
         hookActive = st.getBoolean(Config.S_HOOK_ACTIVE, false),
         xVersion = st.getString(Config.S_X_VERSION, "") ?: "",
         hookTarget = st.getString(Config.S_HOOK_TARGET, "") ?: "",
@@ -523,24 +682,7 @@ private fun loadSnapshot(context: android.content.Context): UiSnapshot {
         selectedProfileIds = Config.parseProfileIdCsv(
             sp.getString(Config.K_SELECTED_PROFILE_IDS, "") ?: ""
         ),
-        importProfileId = sp.getInt(Config.K_IMPORT_PROFILE_ID, 0),
         lastAccountId = st.getString(Config.S_LAST_ACCOUNT_ID, "") ?: "",
         lastPushStatus = sp.getString(Config.K_LAST_PUSH_STATUS, "") ?: "",
     )
-}
-
-private fun readTextFromUri(context: android.content.Context, uri: Uri): String {
-    context.contentResolver.openInputStream(uri)?.use { stream ->
-        BufferedReader(InputStreamReader(stream, StandardCharsets.UTF_8)).use { reader ->
-            val sb = StringBuilder()
-            val buf = CharArray(8192)
-            while (true) {
-                val n = reader.read(buf)
-                if (n < 0) break
-                sb.append(buf, 0, n)
-            }
-            return sb.toString()
-        }
-    }
-    throw IllegalStateException("无法读取所选文件")
 }
