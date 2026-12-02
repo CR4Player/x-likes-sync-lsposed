@@ -249,6 +249,10 @@ public final class NasSyncClient {
                 sp.edit().putString(Config.K_PROFILES_CACHE_JSON, body).apply();
                 return new ProfilesResult(true, code, list, "已获取 " + list.size() + " 个服务器凭据");
             }
+            if (code == HttpURLConnection.HTTP_UNAUTHORIZED || code == HttpURLConnection.HTTP_FORBIDDEN) {
+                return new ProfilesResult(false, code, loadCachedProfiles(sp),
+                        "Token 校验失败: HTTP " + code);
+            }
             return new ProfilesResult(false, code, loadCachedProfiles(sp), "获取凭据列表失败: HTTP " + code);
         } catch (Throwable t) {
             return new ProfilesResult(false, 0, loadCachedProfiles(sp),
@@ -258,6 +262,18 @@ public final class NasSyncClient {
                 conn.disconnect();
             }
         }
+    }
+
+    public static ProfilesResult testConnection(Context ctx) {
+        ProfilesResult res = fetchProfiles(ctx);
+        if (res.ok) {
+            return new ProfilesResult(
+                    true,
+                    res.httpCode,
+                    res.profiles,
+                    "连接成功，已发现 " + res.profiles.size() + " 个 Twitter 凭据");
+        }
+        return res;
     }
 
     private static boolean isAccountSelectedForDisplay(SharedPreferences sp, String accountId) {
@@ -332,7 +348,9 @@ public final class NasSyncClient {
         final String tidStr = String.valueOf(tweetId);
         final SharedPreferences sp = Config.prefs(ctx);
         if (cleanUid.isEmpty()) {
-            sp.edit().putString(Config.K_LAST_PUSH_STATUS, "未检测到当前 X 账号 UID，已跳过回传").apply();
+            String msg = "未检测到当前 X 账号 UID，已跳过回传";
+            sp.edit().putString(Config.K_LAST_PUSH_STATUS, msg).apply();
+            HistoryStore.append(ctx, HistoryStore.TYPE_PUSH_REJECTED, tidStr, 1, "", msg);
             return;
         }
         final String pendingEntry = encodePendingEntry(cleanUid, tweetId);
@@ -348,7 +366,9 @@ public final class NasSyncClient {
                 String token = (sp.getString(Config.K_SYNC_TOKEN, "") + "").trim();
                 if (server.isEmpty() || token.isEmpty()) {
                     addPendingId(sp, pendingEntry);
-                    sp.edit().putString(Config.K_LAST_PUSH_STATUS, "未配置 NAS，已加入待补传队列").apply();
+                    String msg = "未配置 NAS，已加入待补传队列";
+                    sp.edit().putString(Config.K_LAST_PUSH_STATUS, msg).apply();
+                    HistoryStore.append(ctx, HistoryStore.TYPE_PUSH_FAILED, tidStr, 1, cleanUid, msg);
                     return;
                 }
                 try {
@@ -359,21 +379,28 @@ public final class NasSyncClient {
                             persistSingleLocalId(ctx, sp, tweetId);
                         }
                         String target = !pr.profileName.isEmpty() ? pr.profileName : ("UID " + cleanUid);
-                        sp.edit().putString(Config.K_LAST_PUSH_STATUS, "已回传至「" + target + "」").apply();
+                        String msg = "已回传至「" + target + "」";
+                        sp.edit().putString(Config.K_LAST_PUSH_STATUS, msg).apply();
+                        HistoryStore.append(ctx, HistoryStore.TYPE_PUSH_OK, tidStr, 1, cleanUid, msg);
                     } else if (pr.httpCode == HttpURLConnection.HTTP_FORBIDDEN) {
                         String detail = !pr.error.isEmpty()
                                 ? pr.error
                                 : ("UID " + cleanUid + " 未匹配服务器凭据，已拒绝回传");
                         sp.edit().putString(Config.K_LAST_PUSH_STATUS, detail).apply();
+                        HistoryStore.append(
+                                ctx, HistoryStore.TYPE_PUSH_REJECTED, tidStr, 1, cleanUid, detail);
                     } else {
                         addPendingId(sp, pendingEntry);
-                        sp.edit().putString(Config.K_LAST_PUSH_STATUS,
-                                "回传失败已排队 (HTTP " + pr.httpCode + ")").apply();
+                        String msg = "回传失败已排队 (HTTP " + pr.httpCode + ")";
+                        sp.edit().putString(Config.K_LAST_PUSH_STATUS, msg).apply();
+                        HistoryStore.append(
+                                ctx, HistoryStore.TYPE_PUSH_FAILED, tidStr, 1, cleanUid, msg);
                     }
                 } catch (Throwable t) {
                     addPendingId(sp, pendingEntry);
-                    sp.edit().putString(Config.K_LAST_PUSH_STATUS,
-                            "网络异常已排队: " + t.getClass().getSimpleName()).apply();
+                    String msg = "网络异常已排队: " + t.getClass().getSimpleName();
+                    sp.edit().putString(Config.K_LAST_PUSH_STATUS, msg).apply();
+                    HistoryStore.append(ctx, HistoryStore.TYPE_PUSH_FAILED, tidStr, 1, cleanUid, msg);
                 }
             }
         });
@@ -515,7 +542,7 @@ public final class NasSyncClient {
             fetchProfiles(ctx);
 
             // Step B: Flush pending offline/failed pushes per account before pulling.
-            flushPendingPushes(sp, server, token);
+            flushPendingPushes(ctx, sp, server, token);
 
             boolean customFilter = sp.getBoolean(Config.K_PROFILE_FILTER_CUSTOM, false);
             Set<Integer> selectedProfiles = Config.parseProfileIdCsv(
@@ -623,7 +650,7 @@ public final class NasSyncClient {
         }
     }
 
-    private static void flushPendingPushes(SharedPreferences sp, String server, String token) {
+    private static void flushPendingPushes(Context ctx, SharedPreferences sp, String server, String token) {
         Set<String> pending;
         synchronized (FILE_LOCK) {
             pending = Config.getPendingPushIds(sp);
@@ -659,17 +686,32 @@ public final class NasSyncClient {
                 List<String> raws = rawByUid.get(uid);
                 for (int i = 0; i < tids.size(); i += PUSH_BATCH_SIZE) {
                     int end = Math.min(i + PUSH_BATCH_SIZE, tids.size());
+                    List<String> chunkTids = tids.subList(i, end);
                     PostResult pr = postIds(
-                            server, token, tids.subList(i, end), "browser", uid, "", 0);
+                            server, token, chunkTids, "browser", uid, "", 0);
                     if (pr.isOk()) {
                         toRemove.addAll(raws.subList(i, end));
+                        String target = !pr.profileName.isEmpty() ? pr.profileName : ("UID " + uid);
+                        HistoryStore.append(
+                                ctx,
+                                HistoryStore.TYPE_PUSH_OK,
+                                chunkTids.get(0),
+                                chunkTids.size(),
+                                uid,
+                                "离线补传 " + chunkTids.size() + " 条至「" + target + "」");
                     } else if (pr.httpCode == HttpURLConnection.HTTP_FORBIDDEN) {
                         toRemove.addAll(raws.subList(i, end));
-                        sp.edit().putString(
-                                Config.K_LAST_PUSH_STATUS,
-                                !pr.error.isEmpty()
-                                        ? pr.error
-                                        : ("UID " + uid + " 未匹配服务器凭据，已放弃补传")).apply();
+                        String detail = !pr.error.isEmpty()
+                                ? pr.error
+                                : ("UID " + uid + " 未匹配服务器凭据，已放弃补传");
+                        sp.edit().putString(Config.K_LAST_PUSH_STATUS, detail).apply();
+                        HistoryStore.append(
+                                ctx,
+                                HistoryStore.TYPE_PUSH_REJECTED,
+                                chunkTids.get(0),
+                                chunkTids.size(),
+                                uid,
+                                detail);
                     } else {
                         break;
                     }

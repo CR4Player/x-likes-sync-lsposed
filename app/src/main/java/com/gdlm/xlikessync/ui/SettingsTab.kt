@@ -85,6 +85,7 @@ internal fun LazyListScope.SettingsTab(
                     colorMode = snapshot.colorMode,
                     blurEnabled = snapshot.blurEnabled,
                     floatingBar = snapshot.floatingBar,
+                    liquidGlass = snapshot.liquidGlass,
                     uiScale = snapshot.uiScale,
                 ),
                 startAction = { SettingIcon(Icons.Rounded.Palette) },

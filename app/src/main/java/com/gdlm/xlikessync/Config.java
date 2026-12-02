@@ -39,6 +39,7 @@ public final class Config {
     public static final String K_COLOR_MODE = "color_mode";
     public static final String K_BLUR_ENABLED = "appearance_blur";
     public static final String K_FLOATING_BAR = "appearance_floating_bar";
+    public static final String K_LIQUID_GLASS = "appearance_liquid_glass";
     public static final String K_UI_SCALE = "appearance_scale";
 
     public static final String K_PROFILE_FILTER_CUSTOM = "profile_filter_custom";

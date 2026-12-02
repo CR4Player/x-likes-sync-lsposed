@@ -30,6 +30,13 @@ public class SyncProvider extends ContentProvider {
     public static final String METHOD_GET_CONFIG = "get_config";
     public static final String METHOD_PUSH_LIKE = "push_like";
     public static final String METHOD_REPORT_STATS = "report_stats";
+    public static final String METHOD_APPEND_HISTORY = "append_history";
+
+    public static final String EXTRA_HIST_TYPE = "hist_type";
+    public static final String EXTRA_HIST_TWEET_ID = "hist_tweet_id";
+    public static final String EXTRA_HIST_COUNT = "hist_count";
+    public static final String EXTRA_HIST_ACCOUNT_ID = "hist_account_id";
+    public static final String EXTRA_HIST_DETAIL = "hist_detail";
 
     @Override
     public boolean onCreate() {
@@ -126,6 +133,20 @@ public class SyncProvider extends ContentProvider {
                     ed.putString(Config.S_LAST_ACCOUNT_ID, extras.getString(Config.S_LAST_ACCOUNT_ID, ""));
                 }
                 ed.commit();
+            }
+            Bundle out = new Bundle();
+            out.putBoolean("ok", true);
+            return out;
+        }
+        if (METHOD_APPEND_HISTORY.equals(method)) {
+            if (extras != null) {
+                HistoryStore.append(
+                        ctx,
+                        extras.getString(EXTRA_HIST_TYPE, ""),
+                        extras.getString(EXTRA_HIST_TWEET_ID, ""),
+                        extras.getInt(EXTRA_HIST_COUNT, 1),
+                        extras.getString(EXTRA_HIST_ACCOUNT_ID, ""),
+                        extras.getString(EXTRA_HIST_DETAIL, ""));
             }
             Bundle out = new Bundle();
             out.putBoolean("ok", true);

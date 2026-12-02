@@ -33,11 +33,11 @@ internal fun LazyListScope.SyncTab(
     syncing: Boolean,
     onServerUrlChange: (String) -> Unit,
     onSyncTokenChange: (String) -> Unit,
+    onTestConnection: () -> Unit,
     onSaveConfig: () -> Unit,
-    onSyncNow: () -> Unit,
-    onForceSync: () -> Unit,
-    onSelectInterval: (Int) -> Unit,
     onRefreshProfiles: () -> Unit,
+    onSaveAndSync: () -> Unit,
+    onSelectInterval: (Int) -> Unit,
     onToggleProfileFilter: (Int, Boolean) -> Unit,
 ) {
     item { SmallTitle(text = "NAS 同步服务", insideMargin = SyncTitleMargin) }
@@ -64,33 +64,17 @@ internal fun LazyListScope.SyncTab(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     TextButton(
+                        text = if (syncing) "测试中..." else "测试连接",
+                        onClick = onTestConnection,
+                        enabled = !syncing,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
                         text = "保存配置",
                         onClick = onSaveConfig,
+                        enabled = !syncing,
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.textButtonColorsPrimary(),
-                    )
-                    TextButton(
-                        text = if (syncing) "同步中..." else "立即同步",
-                        onClick = onSyncNow,
-                        enabled = !syncing,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    TextButton(
-                        text = "全量同步",
-                        onClick = onForceSync,
-                        enabled = !syncing,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        text = "刷新凭据",
-                        onClick = onRefreshProfiles,
-                        enabled = !syncing,
-                        modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -104,7 +88,7 @@ internal fun LazyListScope.SyncTab(
             if (snapshot.profiles.isEmpty()) {
                 BasicComponent(
                     title = "暂未获取服务器凭据",
-                    summary = "配置地址与 Token 后点击「刷新凭据」，可按账号筛选补亮范围",
+                    summary = "配置地址与 Token 后点击下方「刷新凭据」",
                 )
             } else {
                 snapshot.profiles.forEach { prof ->
@@ -122,19 +106,26 @@ internal fun LazyListScope.SyncTab(
                         onCheckedChange = { isChecked -> onToggleProfileFilter(prof.id, isChecked) },
                     )
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                ) {
-                    TextButton(
-                        text = if (syncing) "同步中..." else "应用筛选并同步",
-                        onClick = onForceSync,
-                        enabled = !syncing,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                    )
-                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TextButton(
+                    text = if (syncing) "处理中..." else "刷新凭据",
+                    onClick = onRefreshProfiles,
+                    enabled = !syncing,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = if (syncing) "同步中..." else "保存并同步",
+                    onClick = onSaveAndSync,
+                    enabled = !syncing,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                )
             }
         }
     }

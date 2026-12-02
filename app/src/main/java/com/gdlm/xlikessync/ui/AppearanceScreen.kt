@@ -22,6 +22,7 @@ import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.CallToAction
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -29,6 +30,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +60,8 @@ import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.shader.isRenderEffectSupported
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.roundToInt
+
+internal val LocalDarkTheme = staticCompositionLocalOf { false }
 
 @Composable
 internal fun SuperSwitch(
@@ -125,6 +129,7 @@ internal fun formatAppearanceSummary(
     colorMode: Int,
     blurEnabled: Boolean,
     floatingBar: Boolean,
+    liquidGlass: Boolean,
     uiScale: Float,
 ): String {
     val modeLabel = when (colorMode % 3) {
@@ -134,9 +139,14 @@ internal fun formatAppearanceSummary(
     }
     val monetLabel = if (colorMode >= 3) "莫奈" else null
     val barLabel = if (floatingBar) "悬浮底栏" else "经典底栏"
-    val blurLabel = if (blurEnabled && Build.VERSION.SDK_INT >= 33) "毛玻璃" else null
+    val blurSupported = Build.VERSION.SDK_INT >= 33
+    val effectLabel = when {
+        floatingBar && blurEnabled && liquidGlass && blurSupported -> "液态玻璃"
+        blurEnabled && blurSupported -> "高斯模糊"
+        else -> null
+    }
     val scaleLabel = "${(uiScale * 100f).roundToInt()}%"
-    return listOfNotNull(modeLabel, monetLabel, barLabel, blurLabel, scaleLabel).joinToString(" · ")
+    return listOfNotNull(modeLabel, monetLabel, barLabel, effectLabel, scaleLabel).joinToString(" · ")
 }
 
 internal fun LazyListScope.AppearanceScreen(
@@ -144,10 +154,12 @@ internal fun LazyListScope.AppearanceScreen(
     isDark: Boolean,
     blurEnabled: Boolean,
     floatingBar: Boolean,
+    liquidGlass: Boolean,
     uiScale: Float,
     onSelectColorMode: (Int) -> Unit,
     onToggleBlur: (Boolean) -> Unit,
     onToggleFloatingBar: (Boolean) -> Unit,
+    onToggleLiquidGlass: (Boolean) -> Unit,
     onChangeUiScale: (Float) -> Unit,
 ) {
     item {
@@ -160,6 +172,7 @@ internal fun LazyListScope.AppearanceScreen(
             miuixMonet = monet,
             enableFloatingBottomBar = floatingBar,
             enableBlur = blurEnabled && blurSupported,
+            enableLiquidGlass = floatingBar && liquidGlass && blurEnabled && blurSupported,
         )
         Spacer(Modifier.height(28.dp))
 
@@ -212,6 +225,18 @@ internal fun LazyListScope.AppearanceScreen(
                 checked = floatingBar,
                 startAction = { AppearanceIcon(Icons.Rounded.CallToAction) },
                 onCheckedChange = onToggleFloatingBar,
+            )
+            SuperSwitch(
+                title = "液态玻璃",
+                summary = if (blurSupported) {
+                    "为悬浮底栏启用实时折射透镜与动态高光"
+                } else {
+                    "需要 Android 13 及以上系统"
+                },
+                checked = liquidGlass && blurSupported,
+                enabled = floatingBar && blurEnabled && blurSupported,
+                startAction = { AppearanceIcon(Icons.Rounded.WaterDrop) },
+                onCheckedChange = onToggleLiquidGlass,
             )
         }
 
@@ -302,6 +327,7 @@ private fun ThemePreviewCardMiuix(
     miuixMonet: Boolean,
     enableFloatingBottomBar: Boolean,
     enableBlur: Boolean,
+    enableLiquidGlass: Boolean,
 ) {
     val colorScheme = MiuixTheme.colorScheme
     val config = LocalConfiguration.current
@@ -419,7 +445,13 @@ private fun ThemePreviewCardMiuix(
                         modifier = Modifier
                             .height(26.dp)
                             .clip(RoundedCornerShape(13.dp))
-                            .background(if (enableBlur) navBarColor.copy(alpha = 0.72f) else navBarColor)
+                            .background(
+                                when {
+                                    enableLiquidGlass -> navBarColor.copy(alpha = 0.5f)
+                                    enableBlur -> navBarColor.copy(alpha = 0.72f)
+                                    else -> navBarColor
+                                }
+                            )
                             .border(0.5.dp, textColor.copy(alpha = 0.12f), RoundedCornerShape(13.dp))
                             .padding(horizontal = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),

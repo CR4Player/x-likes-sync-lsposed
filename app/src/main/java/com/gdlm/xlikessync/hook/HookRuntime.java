@@ -2,6 +2,7 @@ package com.gdlm.xlikessync.hook;
 
 import android.app.Application;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -9,6 +10,7 @@ import android.os.ParcelFileDescriptor;
 import android.widget.Toast;
 
 import com.gdlm.xlikessync.Config;
+import com.gdlm.xlikessync.HistoryStore;
 import com.gdlm.xlikessync.IdStore;
 import com.gdlm.xlikessync.SyncProvider;
 
@@ -16,6 +18,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -63,6 +66,7 @@ public final class HookRuntime {
     private volatile String xVersion = "";
     private volatile String hookTarget = "";
     private volatile String lastAccountId = "";
+    private final AtomicBoolean diagLogged = new AtomicBoolean(false);
 
     private final GraphQlLikePatcher.IdLookup idLookup = new GraphQlLikePatcher.IdLookup() {
         @Override
@@ -223,10 +227,10 @@ public final class HookRuntime {
                     if (!isGql && !isRestFav) {
                         return;
                     }
-                    String reqUid = OkHttpBridge.extractAccountIdFromHeaders(
-                            bridge.getRequestHeader(req, "Authorization"),
-                            bridge.getRequestHeader(req, "Cookie"),
-                            bridge.getRequestHeader(req, "x-act-as-user-id"));
+                    String reqUid = bridge.extractAccountIdFromRequest(req);
+                    if (reqUid.isEmpty() && lastAccountId.isEmpty()) {
+                        reqUid = readAccountIdFromXAppContext();
+                    }
                     if (!reqUid.isEmpty()) {
                         lastAccountId = reqUid;
                     }
@@ -250,6 +254,13 @@ public final class HookRuntime {
                             param.setObjectExtra(EXTRA_BLOCKED, Boolean.TRUE);
                             param.setResult(bridge.buildBlockedUnfavoriteResponse(req));
                             unfavBlocked.incrementAndGet();
+                            String blockUid = !reqUid.isEmpty() ? reqUid : lastAccountId;
+                            appendHistoryToProvider(
+                                    HistoryStore.TYPE_UNFAV_BLOCKED,
+                                    String.valueOf(tid),
+                                    1,
+                                    blockUid,
+                                    (op.isEmpty() ? "Unfavorite" : op) + " · 已阻止误取消历史归档点赞");
                             if (showToast) {
                                 showToastMsg("已保护历史归档点赞，阻止误取消");
                             }
@@ -298,6 +309,26 @@ public final class HookRuntime {
                     return;
                 }
                 try {
+                    String respUrl = bridge.getResponseUrl(resp);
+                    boolean isGqlUrl = OkHttpBridge.isGraphQlApiUrl(respUrl);
+                    boolean isRestUrl = isRestFavoriteUrl(respUrl);
+                    String respUid = "";
+                    if (isGqlUrl || isRestUrl) {
+                        respUid = bridge.extractAccountIdFromResponse(resp);
+                        if (respUid.isEmpty() && lastAccountId.isEmpty()) {
+                            respUid = readAccountIdFromXAppContext();
+                        }
+                        if (!respUid.isEmpty() && !respUid.equals(lastAccountId)) {
+                            lastAccountId = respUid;
+                            scheduleReportStats();
+                        }
+                        if (diagLogged.compareAndSet(false, true)) {
+                            XposedBridge.log(TAG + ": first API resp uid="
+                                    + (lastAccountId.isEmpty() ? "-" : lastAccountId)
+                                    + " headers=[" + bridge.debugHeaderNames(resp) + "]");
+                        }
+                    }
+
                     Object favObj = param.getObjectExtra(EXTRA_FAV_ID);
                     if (favObj instanceof Long) {
                         long favId = ((Long) favObj).longValue();
@@ -309,11 +340,16 @@ public final class HookRuntime {
                             }
                             if (pushLikes) {
                                 Object acctObj = param.getObjectExtra(EXTRA_ACCOUNT_ID);
-                                String favUid = acctObj instanceof String ? (String) acctObj : lastAccountId;
+                                String extraUid = acctObj instanceof String ? ((String) acctObj).trim() : "";
+                                String favUid = !respUid.isEmpty()
+                                        ? respUid
+                                        : (!extraUid.isEmpty()
+                                                ? extraUid
+                                                : (!lastAccountId.isEmpty() ? lastAccountId : readAccountIdFromXAppContext()));
                                 likesPushed.incrementAndGet();
-                                pushLikeToProvider(favId, favUid != null ? favUid : "");
+                                pushLikeToProvider(favId, favUid);
                                 XposedBridge.log(TAG + ": pushed new like " + favId
-                                        + " uid=" + (favUid != null && !favUid.isEmpty() ? favUid : "-")
+                                        + " uid=" + (favUid.isEmpty() ? "-" : favUid)
                                         + " (http " + code + ")");
                             }
                             scheduleReportStats();
@@ -323,8 +359,7 @@ public final class HookRuntime {
                     if (sortedIds.length == 0 && liveAddedIds.isEmpty()) {
                         return;
                     }
-                    String url = bridge.getResponseUrl(resp);
-                    if (!OkHttpBridge.isGraphQlApiUrl(url)) {
+                    if (!isGqlUrl) {
                         return;
                     }
                     String json = bridge.peekJsonBodyIfEligible(resp, MAX_JSON_BYTES);
@@ -340,6 +375,26 @@ public final class HookRuntime {
                         tweetsPatched.addAndGet(newlyPatched.size());
                         if (patchedIds.addAll(newlyPatched)) {
                             scheduleSavePatchedCache();
+                        }
+                        String opName = OkHttpBridge.extractGraphQlOperation(respUrl);
+                        String opLabel = opName.isEmpty() ? "GraphQL" : opName;
+                        if (newlyPatched.size() <= 8) {
+                            for (Long pid : newlyPatched) {
+                                appendHistoryToProvider(
+                                        HistoryStore.TYPE_PATCHED,
+                                        String.valueOf(pid),
+                                        1,
+                                        lastAccountId,
+                                        opLabel + " · 补亮红心");
+                            }
+                        } else {
+                            Long firstId = newlyPatched.iterator().next();
+                            appendHistoryToProvider(
+                                    HistoryStore.TYPE_PATCHED,
+                                    String.valueOf(firstId),
+                                    newlyPatched.size(),
+                                    lastAccountId,
+                                    opLabel + " · 批量补亮 " + newlyPatched.size() + " 条");
                         }
                         scheduleReportStats();
                     }
@@ -414,6 +469,83 @@ public final class HookRuntime {
                 }
             }
         });
+    }
+
+    private void appendHistoryToProvider(
+            final String type,
+            final String tweetId,
+            final int count,
+            final String accountId,
+            final String detail) {
+        bg.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Bundle extras = new Bundle();
+                    extras.putString(SyncProvider.EXTRA_HIST_TYPE, type);
+                    extras.putString(SyncProvider.EXTRA_HIST_TWEET_ID, tweetId);
+                    extras.putInt(SyncProvider.EXTRA_HIST_COUNT, count);
+                    extras.putString(SyncProvider.EXTRA_HIST_ACCOUNT_ID, accountId != null ? accountId : "");
+                    extras.putString(SyncProvider.EXTRA_HIST_DETAIL, detail);
+                    context.getContentResolver().call(
+                            SyncProvider.BASE_URI,
+                            SyncProvider.METHOD_APPEND_HISTORY,
+                            null,
+                            extras);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private String readAccountIdFromXAppContext() {
+        String[] prefNames = new String[]{
+                "active_user_info",
+                context.getPackageName() + "_preferences",
+                "user_prefs",
+                "current_account"
+        };
+        String[] keyCandidates = new String[]{
+                "current_user_id",
+                "active_user_id",
+                "last_active_user_id",
+                "authenticated_user_id"
+        };
+        for (String name : prefNames) {
+            try {
+                SharedPreferences sp = context.getSharedPreferences(name, Context.MODE_PRIVATE);
+                Map<String, ?> all = sp.getAll();
+                if (all == null || all.isEmpty()) {
+                    continue;
+                }
+                for (String key : keyCandidates) {
+                    Object val = all.get(key);
+                    String uid = extractPositiveUid(val);
+                    if (!uid.isEmpty()) {
+                        return uid;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return "";
+    }
+
+    private static String extractPositiveUid(Object raw) {
+        if (raw == null) {
+            return "";
+        }
+        String s = String.valueOf(raw).trim();
+        if (s.length() >= 5 && s.length() <= 20) {
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c < '0' || c > '9') {
+                    return "";
+                }
+            }
+            return s;
+        }
+        return "";
     }
 
     private void scheduleReportStats() {

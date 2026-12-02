@@ -10,6 +10,8 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -24,7 +26,8 @@ public final class OkHttpBridge {
     private static final String PRIMARY_METHOD = "getResponseWithInterceptorChain$okhttp";
     private static final int MAX_REQ_BODY_BYTES = 64 * 1024;
     private static final Pattern DIGITS_PATTERN = Pattern.compile("^\\d+$");
-    private static final Pattern OAUTH_UID_PATTERN = Pattern.compile("oauth_token\\s*=\\s*\"?(\\d{2,})-");
+    private static final Pattern OAUTH_UID_PATTERN = Pattern.compile(
+            "oauth_token(?:=|%3[dD])\\s*(?:%22|\")?(\\d{2,})(?:-|%2[dD])");
     private static final Pattern TWID_COOKIE_PATTERN = Pattern.compile(
             "(?:^|[;,\\s])twid\\s*=\\s*\"?(?:u(?:%3[dD]|=))?(\\d{2,})\"?");
 
@@ -35,6 +38,9 @@ public final class OkHttpBridge {
     private final Method requestUrlMethod;
     private final Method requestMethodMethod;
     private final Method requestHeaderMethod;
+    private final Method requestHeadersMethod;
+    private final Method headersSizeMethod;
+    private final Method headersNameMethod;
     private final Method requestBodyMethod;
 
     private final Method bodyWriteToMethod;
@@ -54,6 +60,9 @@ public final class OkHttpBridge {
     private final Method responseRequestMethod;
     private final Method responseCodeMethod;
     private final Method responseHeaderMethod;
+    private final Method responseHeadersMethod;
+    private final Method responseNetworkResponseMethod;
+    private final Method responsePriorResponseMethod;
     private final Method responseBodyMethod;
     private final Method responsePeekBodyMethod;
     private final Method responseNewBuilderMethod;
@@ -93,6 +102,19 @@ public final class OkHttpBridge {
         requestUrlMethod = requestClass.getMethod("url");
         requestMethodMethod = requestClass.getMethod("method");
         requestHeaderMethod = requestClass.getMethod("header", String.class);
+        Method reqHdrsM = null;
+        Method hdrSizeM = null;
+        Method hdrNameM = null;
+        try {
+            reqHdrsM = requestClass.getMethod("headers");
+            Class<?> headersClass = reqHdrsM.getReturnType();
+            hdrSizeM = headersClass.getMethod("size");
+            hdrNameM = headersClass.getMethod("name", int.class);
+        } catch (Throwable ignored) {
+        }
+        requestHeadersMethod = reqHdrsM;
+        headersSizeMethod = hdrSizeM;
+        headersNameMethod = hdrNameM;
         requestBodyMethod = requestClass.getMethod("body");
 
         // Resolve okio (obfuscated in X 12.x) structurally inside try/catch so failure never aborts init.
@@ -197,6 +219,24 @@ public final class OkHttpBridge {
         responseRequestMethod = responseClass.getMethod("request");
         responseCodeMethod = responseClass.getMethod("code");
         responseHeaderMethod = responseClass.getMethod("header", String.class);
+        Method respHdrsM = null;
+        Method netRespM = null;
+        Method priorRespM = null;
+        try {
+            respHdrsM = responseClass.getMethod("headers");
+        } catch (Throwable ignored) {
+        }
+        try {
+            netRespM = responseClass.getMethod("networkResponse");
+        } catch (Throwable ignored) {
+        }
+        try {
+            priorRespM = responseClass.getMethod("priorResponse");
+        } catch (Throwable ignored) {
+        }
+        responseHeadersMethod = respHdrsM;
+        responseNetworkResponseMethod = netRespM;
+        responsePriorResponseMethod = priorRespM;
         responseBodyMethod = responseClass.getMethod("body");
         responsePeekBodyMethod = responseClass.getMethod("peekBody", long.class);
         responseNewBuilderMethod = responseClass.getMethod("newBuilder");
@@ -370,8 +410,22 @@ public final class OkHttpBridge {
 
     /** Extract active X numeric user ID from request headers (`x-act-as-user-id`, OAuth1 token, Cookie `twid`). */
     public static String extractAccountIdFromHeaders(String authorization, String cookie, String actAsUserId) {
+        return extractAccountIdFromHeaders(authorization, cookie, actAsUserId, null);
+    }
+
+    public static String extractAccountIdFromHeaders(
+            String authorization,
+            String cookie,
+            String actAsUserId,
+            String twitterClientUserId) {
         if (actAsUserId != null) {
             String trimmed = actAsUserId.trim();
+            if (DIGITS_PATTERN.matcher(trimmed).matches()) {
+                return trimmed;
+            }
+        }
+        if (twitterClientUserId != null) {
+            String trimmed = twitterClientUserId.trim();
             if (DIGITS_PATTERN.matcher(trimmed).matches()) {
                 return trimmed;
             }
@@ -389,6 +443,97 @@ public final class OkHttpBridge {
             }
         }
         return "";
+    }
+
+    public String extractAccountIdFromRequest(Object request) {
+        if (request == null) {
+            return "";
+        }
+        return extractAccountIdFromHeaders(
+                getRequestHeader(request, "Authorization"),
+                getRequestHeader(request, "Cookie"),
+                getRequestHeader(request, "x-act-as-user-id"),
+                getRequestHeader(request, "x-twitter-client-user-id"));
+    }
+
+    public String extractAccountIdFromResponse(Object response) {
+        Object cur = response;
+        for (int depth = 0; cur != null && depth < 3; depth++) {
+            try {
+                if (responseNetworkResponseMethod != null) {
+                    Object netResp = responseNetworkResponseMethod.invoke(cur);
+                    if (netResp != null) {
+                        Object netReq = responseRequestMethod.invoke(netResp);
+                        String uid = extractAccountIdFromRequest(netReq);
+                        if (!uid.isEmpty()) {
+                            return uid;
+                        }
+                        String netSetCookie = getResponseHeader(netResp, "Set-Cookie");
+                        uid = extractAccountIdFromHeaders("", netSetCookie, "", "");
+                        if (!uid.isEmpty()) {
+                            return uid;
+                        }
+                    }
+                }
+                Object req = responseRequestMethod.invoke(cur);
+                String uid = extractAccountIdFromRequest(req);
+                if (!uid.isEmpty()) {
+                    return uid;
+                }
+                String setCookie = getResponseHeader(cur, "Set-Cookie");
+                uid = extractAccountIdFromHeaders("", setCookie, "", "");
+                if (!uid.isEmpty()) {
+                    return uid;
+                }
+                cur = responsePriorResponseMethod != null ? responsePriorResponseMethod.invoke(cur) : null;
+            } catch (Throwable ignored) {
+                break;
+            }
+        }
+        return "";
+    }
+
+    public String getResponseHeader(Object response, String name) {
+        if (response == null || name == null) {
+            return "";
+        }
+        try {
+            Object val = responseHeaderMethod.invoke(response, name);
+            return val instanceof String ? (String) val : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    public String debugHeaderNames(Object response) {
+        Set<String> names = new LinkedHashSet<String>();
+        try {
+            if (response != null) {
+                Object targetReq = null;
+                if (responseNetworkResponseMethod != null) {
+                    Object netResp = responseNetworkResponseMethod.invoke(response);
+                    if (netResp != null) {
+                        targetReq = responseRequestMethod.invoke(netResp);
+                    }
+                }
+                if (targetReq == null) {
+                    targetReq = responseRequestMethod.invoke(response);
+                }
+                if (targetReq != null && requestHeadersMethod != null
+                        && headersSizeMethod != null && headersNameMethod != null) {
+                    Object hdrs = requestHeadersMethod.invoke(targetReq);
+                    int n = ((Integer) headersSizeMethod.invoke(hdrs)).intValue();
+                    for (int i = 0; i < n && i < 32; i++) {
+                        Object hName = headersNameMethod.invoke(hdrs, i);
+                        if (hName instanceof String) {
+                            names.add((String) hName);
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return String.join(",", names);
     }
 
     public String getRequestUrl(Object request) throws Exception {

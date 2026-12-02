@@ -170,4 +170,36 @@ public class CoreUnitTest {
         assertEquals(new HashSet<Integer>(Arrays.asList(6, 9)), parsedCsv);
         assertEquals("6,9", Config.formatProfileIdCsv(parsedCsv));
     }
+
+    @Test
+    public void historyStoreRoundTripsJsonAndHandlesUrlEncodedOAuth() {
+        List<HistoryStore.Entry> entries = Arrays.asList(
+                new HistoryStore.Entry(1700000000000L, HistoryStore.TYPE_PATCHED, "1923397786399047716", 1, "100001", "HomeTimeline · 补亮红心"),
+                new HistoryStore.Entry(1700000005000L, HistoryStore.TYPE_UNFAV_BLOCKED, "1923397786399047716", 1, "100001", "UnfavoriteMutation · 已阻止"),
+                new HistoryStore.Entry(1700000010000L, HistoryStore.TYPE_PUSH_OK, "1923397786399049999", 1, "100001", "已回传至「主号」")
+        );
+        String encoded = HistoryStore.toJson(entries);
+        List<HistoryStore.Entry> decoded = HistoryStore.parseJson(encoded);
+        assertEquals(3, decoded.size());
+        assertEquals(HistoryStore.TYPE_PATCHED, decoded.get(0).type);
+        assertEquals("1923397786399047716", decoded.get(0).tweetId);
+        assertEquals(HistoryStore.TYPE_UNFAV_BLOCKED, decoded.get(1).type);
+        assertEquals(HistoryStore.TYPE_PUSH_OK, decoded.get(2).type);
+        assertEquals("100001", decoded.get(2).accountId);
+
+        assertEquals(
+                "33445566",
+                OkHttpBridge.extractAccountIdFromHeaders(
+                        "OAuth oauth_token%3D33445566-abc",
+                        "",
+                        "",
+                        ""));
+        assertEquals(
+                "99887766",
+                OkHttpBridge.extractAccountIdFromHeaders(
+                        "",
+                        "",
+                        "",
+                        "99887766"));
+    }
 }

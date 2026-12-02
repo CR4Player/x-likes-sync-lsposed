@@ -48,6 +48,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
@@ -69,15 +70,21 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.gdlm.xlikessync.ui.AppearanceScreen
 import com.gdlm.xlikessync.ui.BlurredBar
+import com.gdlm.xlikessync.ui.HistoryTab
+import com.gdlm.xlikessync.ui.LocalDarkTheme
 import com.gdlm.xlikessync.ui.OverviewTab
 import com.gdlm.xlikessync.ui.SettingsTab
 import com.gdlm.xlikessync.ui.SyncTab
+import com.gdlm.xlikessync.ui.component.FloatingBottomBar
+import com.gdlm.xlikessync.ui.component.FloatingBottomBarItem
 import com.gdlm.xlikessync.ui.rememberBlurBackdrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -92,6 +99,7 @@ import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
@@ -112,6 +120,7 @@ data class UiSnapshot(
     val colorMode: Int = 0,
     val blurEnabled: Boolean = true,
     val floatingBar: Boolean = true,
+    val liquidGlass: Boolean = true,
     val uiScale: Float = 1f,
     val hookActive: Boolean = false,
     val xVersion: String = "",
@@ -133,6 +142,7 @@ data class UiSnapshot(
     val selectedProfileIds: Set<Int> = emptySet(),
     val lastAccountId: String = "",
     val lastPushStatus: String = "",
+    val history: List<HistoryStore.Entry> = emptyList(),
 ) {
     val lastSyncSummary: String
         get() {
@@ -242,6 +252,20 @@ private fun XLikesSyncApp(initialColorMode: Int) {
         }
     }
 
+    fun testConnection() {
+        if (syncing) return
+        saveServerAndToken(showToast = false)
+        syncing = true
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                NasSyncClient.testConnection(context.applicationContext)
+            }
+            syncing = false
+            reloadSnapshot()
+            Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+        }
+    }
+
     fun runSync(force: Boolean) {
         if (syncing) return
         saveServerAndToken(showToast = false)
@@ -281,11 +305,19 @@ private fun XLikesSyncApp(initialColorMode: Int) {
         Density(baseDensity.density * factor, baseDensity.fontScale)
     }
 
-    CompositionLocalProvider(LocalDensity provides scaledDensity) {
+    CompositionLocalProvider(
+        LocalDarkTheme provides darkTheme,
+        LocalDensity provides scaledDensity,
+    ) {
         MiuixTheme(controller = controller) {
-            val pageTitles = listOf("X 永久红心", "同步与归档", "模块设置")
-            val tabLabels = listOf("概览", "同步", "设置")
-            val tabIcons = listOf(Icons.Rounded.Favorite, Icons.Rounded.Sync, Icons.Rounded.Settings)
+            val pageTitles = listOf("X 永久红心", "同步与归档", "历史详情", "模块设置")
+            val tabLabels = listOf("概览", "同步", "历史", "设置")
+            val tabIcons = listOf(
+                Icons.Rounded.Favorite,
+                Icons.Rounded.Sync,
+                Icons.Rounded.History,
+                Icons.Rounded.Settings,
+            )
             val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabLabels.size })
             val listStates = List(tabLabels.size) { rememberLazyListState() }
             val scrollBehaviors = List(tabLabels.size) { MiuixScrollBehavior() }
@@ -373,6 +405,7 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                                     isDark = darkTheme,
                                     blurEnabled = snapshot.blurEnabled,
                                     floatingBar = snapshot.floatingBar,
+                                    liquidGlass = snapshot.liquidGlass,
                                     uiScale = snapshot.uiScale,
                                     onSelectColorMode = { mode ->
                                         persistPref { putInt(Config.K_COLOR_MODE, mode) }
@@ -383,6 +416,9 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                                     onToggleFloatingBar = { enabled ->
                                         persistPref { putBoolean(Config.K_FLOATING_BAR, enabled) }
                                     },
+                                    onToggleLiquidGlass = { enabled ->
+                                        persistPref { putBoolean(Config.K_LIQUID_GLASS, enabled) }
+                                    },
                                     onChangeUiScale = { scale ->
                                         persistPref { putFloat(Config.K_UI_SCALE, scale) }
                                     },
@@ -391,8 +427,15 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                         }
                     }
                 } else {
-                    val backdrop = rememberBlurBackdrop(snapshot.blurEnabled)
                     val surfaceColor = MiuixTheme.colorScheme.surface
+                    val backdrop = rememberBlurBackdrop(snapshot.blurEnabled)
+                    val glassBackdrop = rememberLayerBackdrop {
+                        drawRect(surfaceColor)
+                        drawContent()
+                    }
+                    val blurSupported = Build.VERSION.SDK_INT >= 33
+                    val glassBlurEnabled = snapshot.blurEnabled && blurSupported
+                    val glassEnabled = snapshot.liquidGlass && glassBlurEnabled
                     val currentPage = pagerState.currentPage
                     val currentScroll = scrollBehaviors[currentPage]
 
@@ -424,16 +467,52 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .navigationBarsPadding()
-                                        .padding(horizontal = 32.dp, vertical = 12.dp),
+                                        .padding(horizontal = 24.dp, vertical = 12.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    PlainFloatingBar(
-                                        pagerState = pagerState,
-                                        labels = tabLabels,
-                                        icons = tabIcons,
-                                        blurActive = snapshot.blurEnabled && Build.VERSION.SDK_INT >= 33,
-                                        onSelect = ::navigateToPage,
-                                    )
+                                    if (!blurSupported) {
+                                        PlainFloatingBar(
+                                            pagerState = pagerState,
+                                            labels = tabLabels,
+                                            icons = tabIcons,
+                                            onSelect = ::navigateToPage,
+                                        )
+                                    } else {
+                                        FloatingBottomBar(
+                                            modifier = Modifier
+                                                .widthIn(max = 460.dp)
+                                                .fillMaxWidth(),
+                                            selectedIndex = { pagerState.currentPage },
+                                            onSelected = ::navigateToPage,
+                                            backdrop = glassBackdrop,
+                                            tabsCount = tabLabels.size,
+                                            isBlurEnabled = glassBlurEnabled,
+                                            isGlassEnabled = glassEnabled,
+                                        ) {
+                                            tabIcons.forEachIndexed { index, navIcon ->
+                                                FloatingBottomBarItem(
+                                                    onClick = { navigateToPage(index) },
+                                                    modifier = Modifier.semantics {
+                                                        selected = currentPage == index
+                                                    },
+                                                ) {
+                                                    val tint = if (!glassBlurEnabled && currentPage == index) {
+                                                        MiuixTheme.colorScheme.primary
+                                                    } else {
+                                                        MiuixTheme.colorScheme.onSurface
+                                                    }
+                                                    Icon(navIcon, contentDescription = tabLabels[index], tint = tint)
+                                                    Text(
+                                                        text = tabLabels[index],
+                                                        fontSize = 11.sp,
+                                                        lineHeight = 14.sp,
+                                                        color = tint,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             } else {
                                 BlurredBar(backdrop) {
@@ -457,7 +536,14 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
+                                .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
+                                .then(
+                                    if (snapshot.floatingBar && blurSupported) {
+                                        Modifier.layerBackdrop(glassBackdrop)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                         ) {
                             HorizontalPager(
                                 state = pagerState,
@@ -485,7 +571,7 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                                             isDark = darkTheme,
                                             isMonet = colorMode >= 3,
                                             onGoSyncTab = { navigateToPage(1) },
-                                            onGoSettingsTab = { navigateToPage(2) },
+                                            onGoSettingsTab = { navigateToPage(3) },
                                             onSyncNow = { runSync(force = false) },
                                             onLaunchX = {
                                                 val launch = context.packageManager
@@ -505,13 +591,13 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                                             syncing = syncing,
                                             onServerUrlChange = { serverInput = it },
                                             onSyncTokenChange = { tokenInput = it },
+                                            onTestConnection = { testConnection() },
                                             onSaveConfig = { saveServerAndToken(showToast = true) },
-                                            onSyncNow = { runSync(force = false) },
-                                            onForceSync = { runSync(force = true) },
+                                            onRefreshProfiles = { refreshProfiles() },
+                                            onSaveAndSync = { runSync(force = true) },
                                             onSelectInterval = { minutes ->
                                                 persistPref { putInt(Config.K_SYNC_INTERVAL_MIN, minutes) }
                                             },
-                                            onRefreshProfiles = { refreshProfiles() },
                                             onToggleProfileFilter = { profileId, checked ->
                                                 val curSet = if (snapshot.profileFilterCustom) {
                                                     snapshot.selectedProfileIds
@@ -527,6 +613,23 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                                                     )
                                                     putString(Config.K_ETAG, "")
                                                 }
+                                            },
+                                        )
+
+                                        2 -> HistoryTab(
+                                            entries = snapshot.history,
+                                            onOpenTweet = { tweetId ->
+                                                val url = "https://x.com/i/status/$tweetId"
+                                                runCatching {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                                }.onFailure {
+                                                    Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                            onClearHistory = {
+                                                HistoryStore.clear(context)
+                                                reloadSnapshot()
+                                                Toast.makeText(context, "已清空历史记录", Toast.LENGTH_SHORT).show()
                                             },
                                         )
 
@@ -571,21 +674,15 @@ private fun PlainFloatingBar(
     pagerState: PagerState,
     labels: List<String>,
     icons: List<ImageVector>,
-    blurActive: Boolean,
     onSelect: (Int) -> Unit,
 ) {
-    val barBg = if (blurActive) {
-        MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f)
-    } else {
-        MiuixTheme.colorScheme.surfaceContainer
-    }
     BoxWithConstraints(
         modifier = Modifier
-            .widthIn(max = 420.dp)
+            .widthIn(max = 460.dp)
             .fillMaxWidth()
             .height(64.dp)
             .clip(CircleShape)
-            .background(barBg)
+            .background(MiuixTheme.colorScheme.surfaceContainer)
             .border(
                 width = 0.5.dp,
                 color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f),
@@ -661,6 +758,7 @@ private fun loadSnapshot(context: android.content.Context): UiSnapshot {
         colorMode = sp.getInt(Config.K_COLOR_MODE, 0),
         blurEnabled = sp.getBoolean(Config.K_BLUR_ENABLED, true),
         floatingBar = sp.getBoolean(Config.K_FLOATING_BAR, true),
+        liquidGlass = sp.getBoolean(Config.K_LIQUID_GLASS, true),
         uiScale = sp.getFloat(Config.K_UI_SCALE, 1f).coerceIn(0.8f, 1.1f),
         hookActive = st.getBoolean(Config.S_HOOK_ACTIVE, false),
         xVersion = st.getString(Config.S_X_VERSION, "") ?: "",
@@ -683,6 +781,7 @@ private fun loadSnapshot(context: android.content.Context): UiSnapshot {
             sp.getString(Config.K_SELECTED_PROFILE_IDS, "") ?: ""
         ),
         lastAccountId = st.getString(Config.S_LAST_ACCOUNT_ID, "") ?: "",
-        lastPushStatus = sp.getString(Config.K_LAST_PUSH_STATUS, "") ?: "",
+        lastPushStatus = st.getString(Config.K_LAST_PUSH_STATUS, "") ?: "",
+        history = HistoryStore.loadAll(context),
     )
 }
