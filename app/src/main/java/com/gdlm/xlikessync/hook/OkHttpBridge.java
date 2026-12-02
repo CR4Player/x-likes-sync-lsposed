@@ -10,6 +10,8 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Reflection bridge to the host app's OkHttp3 & Okio classes without bundling OkHttp.
@@ -21,6 +23,10 @@ public final class OkHttpBridge {
     private static final String REAL_CALL_CLASS = "okhttp3.internal.connection.RealCall";
     private static final String PRIMARY_METHOD = "getResponseWithInterceptorChain$okhttp";
     private static final int MAX_REQ_BODY_BYTES = 64 * 1024;
+    private static final Pattern DIGITS_PATTERN = Pattern.compile("^\\d+$");
+    private static final Pattern OAUTH_UID_PATTERN = Pattern.compile("oauth_token\\s*=\\s*\"?(\\d{2,})-");
+    private static final Pattern TWID_COOKIE_PATTERN = Pattern.compile(
+            "(?:^|[;,\\s])twid\\s*=\\s*\"?(?:u(?:%3[dD]|=))?(\\d{2,})\"?");
 
     private final Class<?> realCallClass;
     private final Method targetMethod;
@@ -28,6 +34,7 @@ public final class OkHttpBridge {
 
     private final Method requestUrlMethod;
     private final Method requestMethodMethod;
+    private final Method requestHeaderMethod;
     private final Method requestBodyMethod;
 
     private final Method bodyWriteToMethod;
@@ -85,6 +92,7 @@ public final class OkHttpBridge {
 
         requestUrlMethod = requestClass.getMethod("url");
         requestMethodMethod = requestClass.getMethod("method");
+        requestHeaderMethod = requestClass.getMethod("header", String.class);
         requestBodyMethod = requestClass.getMethod("body");
 
         // Resolve okio (obfuscated in X 12.x) structurally inside try/catch so failure never aborts init.
@@ -346,6 +354,41 @@ public final class OkHttpBridge {
         } catch (Throwable ignored) {
             return "";
         }
+    }
+
+    public String getRequestHeader(Object request, String name) {
+        if (request == null || name == null) {
+            return "";
+        }
+        try {
+            Object val = requestHeaderMethod.invoke(request, name);
+            return val instanceof String ? (String) val : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /** Extract active X numeric user ID from request headers (`x-act-as-user-id`, OAuth1 token, Cookie `twid`). */
+    public static String extractAccountIdFromHeaders(String authorization, String cookie, String actAsUserId) {
+        if (actAsUserId != null) {
+            String trimmed = actAsUserId.trim();
+            if (DIGITS_PATTERN.matcher(trimmed).matches()) {
+                return trimmed;
+            }
+        }
+        if (authorization != null && !authorization.isEmpty()) {
+            Matcher m = OAUTH_UID_PATTERN.matcher(authorization);
+            if (m.find()) {
+                return m.group(1);
+            }
+        }
+        if (cookie != null && !cookie.isEmpty()) {
+            Matcher m = TWID_COOKIE_PATTERN.matcher(cookie);
+            if (m.find()) {
+                return m.group(1);
+            }
+        }
+        return "";
     }
 
     public String getRequestUrl(Object request) throws Exception {

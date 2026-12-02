@@ -23,6 +23,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
 import top.yukonga.miuix.kmp.preference.OverlaySpinnerPreference
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private val INTERVAL_MINUTES = intArrayOf(15, 30, 60, 120, 360, 0)
@@ -39,6 +40,9 @@ internal fun LazyListScope.SyncTab(
     onForceSync: () -> Unit,
     onPickLikeJs: () -> Unit,
     onSelectInterval: (Int) -> Unit,
+    onRefreshProfiles: () -> Unit,
+    onToggleProfileFilter: (Int, Boolean) -> Unit,
+    onSelectImportProfile: (Int) -> Unit,
 ) {
     item {
         Card(insideMargin = PaddingValues(16.dp)) {
@@ -102,6 +106,73 @@ internal fun LazyListScope.SyncTab(
     }
 
     item {
+        Card {
+            if (snapshot.profiles.isEmpty()) {
+                BasicComponent(
+                    title = "服务器 Twitter 凭据筛选",
+                    summary = "暂未获取凭据列表；拉取后可按账号独立筛选红心补亮范围并选择 like.js 导入目标",
+                )
+            } else {
+                snapshot.profiles.forEach { prof ->
+                    val checked = !snapshot.profileFilterCustom || snapshot.selectedProfileIds.contains(prof.id)
+                    val idInfo = buildString {
+                        append("${prof.count} 条记录")
+                        if (prof.accountHandle.isNotEmpty()) append(" · @${prof.accountHandle}")
+                        if (prof.accountId.isNotEmpty()) append(" · UID ${prof.accountId}")
+                        if (!prof.identityReady) append(" · 未绑校验身份")
+                    }
+                    SwitchPreference(
+                        title = if (prof.isDefault) "${prof.name} (默认)" else prof.name,
+                        summary = idInfo,
+                        checked = checked,
+                        onCheckedChange = { isChecked -> onToggleProfileFilter(prof.id, isChecked) },
+                    )
+                }
+                val selectedImportIdx = snapshot.profiles.indexOfFirst { it.id == snapshot.importProfileId }.let { idx ->
+                    if (idx >= 0) idx else snapshot.profiles.indexOfFirst { it.identityReady && it.isDefault }
+                        .takeIf { it >= 0 } ?: 0
+                }
+                OverlaySpinnerPreference(
+                    title = "like.js 上传目标凭据",
+                    summary = "手机端导入 like.js 时优先写入所选服务器凭据（需已绑定 UID / @handle）",
+                    items = snapshot.profiles.map { prof ->
+                        DropdownItem(prof.displayLabel() + if (!prof.identityReady) " [未绑身份]" else "")
+                    },
+                    selectedIndex = selectedImportIdx.coerceIn(0, snapshot.profiles.lastIndex),
+                    onSelectedIndexChange = { idx ->
+                        val picked = snapshot.profiles.getOrNull(idx)
+                        if (picked != null) {
+                            onSelectImportProfile(picked.id)
+                        }
+                    },
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TextButton(
+                    text = if (syncing) "处理中..." else "刷新凭据列表",
+                    onClick = onRefreshProfiles,
+                    enabled = !syncing,
+                    modifier = Modifier.weight(1f),
+                )
+                if (snapshot.profiles.isNotEmpty()) {
+                    TextButton(
+                        text = "应用筛选并同步",
+                        onClick = onForceSync,
+                        enabled = !syncing,
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                    )
+                }
+            }
+        }
+    }
+
+    item {
         val selectedIndex = INTERVAL_MINUTES.indexOf(snapshot.syncIntervalMin).let {
             if (it >= 0) it else 1
         }
@@ -138,6 +209,12 @@ internal fun LazyListScope.SyncTab(
                 title = "最近同步状态",
                 summary = snapshot.lastSyncSummary,
             )
+            if (snapshot.lastPushStatus.isNotBlank()) {
+                BasicComponent(
+                    title = "最近点赞回传",
+                    summary = snapshot.lastPushStatus,
+                )
+            }
         }
     }
 }

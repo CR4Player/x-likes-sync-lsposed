@@ -12,6 +12,7 @@ import java.io.File;
 import java.io.StringReader;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.Assert.assertArrayEquals;
@@ -108,5 +109,65 @@ public class CoreUnitTest {
         assertTrue(OkHttpBridge.isGraphQlApiUrl("https://api.twitter.com/graphql/789/TweetDetail"));
         assertFalse(OkHttpBridge.isGraphQlApiUrl("https://pbs.twimg.com/media/foo.jpg"));
         assertFalse(OkHttpBridge.isGraphQlApiUrl("http://192.168.0.3:8766/api/archive/twitter-ids"));
+    }
+
+    @Test
+    public void okHttpBridgeExtractsAccountIdFromHeaders() {
+        assertEquals(
+                "100001234567",
+                OkHttpBridge.extractAccountIdFromHeaders(
+                        "OAuth oauth_token=\"999-abc\"",
+                        "twid=u%3D8888",
+                        "100001234567"));
+        assertEquals(
+                "2233445566",
+                OkHttpBridge.extractAccountIdFromHeaders(
+                        "OAuth oauth_consumer_key=\"k\", oauth_token=\"2233445566-xyz999\"",
+                        "",
+                        ""));
+        assertEquals(
+                "77889900",
+                OkHttpBridge.extractAccountIdFromHeaders(
+                        "Bearer AAAA",
+                        "ct0=abc; twid=u%3D77889900; auth_token=zzz",
+                        ""));
+        assertEquals(
+                "556677",
+                OkHttpBridge.extractAccountIdFromHeaders(
+                        "",
+                        "twid=\"u=556677\"",
+                        "invalid-uid"));
+        assertEquals("", OkHttpBridge.extractAccountIdFromHeaders("Bearer anon", "ct0=abc", ""));
+    }
+
+    @Test
+    public void profilesParserPendingEntriesAndCsvHelpersWork() {
+        String profilesJson = "{"
+                + "\"count\": 42,"
+                + "\"profiles\": ["
+                + "  {\"id\": 6, \"name\": \"主号\", \"is_default\": true, \"count\": 40, \"archive_name\": \"archive.sqlite3\", \"account_id\": \"100001\", \"account_handle\": \"@main_demo\", \"identity_ready\": true},"
+                + "  {\"id\": 9, \"name\": \"小号\", \"is_default\": false, \"count\": 2, \"archive_name\": \"twitter-alt.sqlite3\", \"account_id\": \"\", \"account_handle\": \"\", \"identity_ready\": false}"
+                + "]}";
+        List<NasSyncClient.ProfileInfo> list = NasSyncClient.parseProfilesJson(profilesJson);
+        assertEquals(2, list.size());
+        assertEquals(6, list.get(0).id);
+        assertTrue(list.get(0).isDefault);
+        assertEquals("100001", list.get(0).accountId);
+        assertEquals("main_demo", list.get(0).accountHandle);
+        assertTrue(list.get(0).identityReady);
+        assertFalse(list.get(1).identityReady);
+
+        assertEquals("100001:1923397786399047716", NasSyncClient.encodePendingEntry("100001", 1923397786399047716L));
+        NasSyncClient.PendingEntry scoped = NasSyncClient.parsePendingEntry("100001:1923397786399047716");
+        assertEquals("100001", scoped.accountId);
+        assertEquals("1923397786399047716", scoped.tweetId);
+
+        NasSyncClient.PendingEntry legacy = NasSyncClient.parsePendingEntry("1923397786399047716");
+        assertEquals("", legacy.accountId);
+        assertEquals("1923397786399047716", legacy.tweetId);
+
+        Set<Integer> parsedCsv = Config.parseProfileIdCsv("9, 6, 9, -1, abc");
+        assertEquals(new HashSet<Integer>(Arrays.asList(6, 9)), parsedCsv);
+        assertEquals("6,9", Config.formatProfileIdCsv(parsedCsv));
     }
 }

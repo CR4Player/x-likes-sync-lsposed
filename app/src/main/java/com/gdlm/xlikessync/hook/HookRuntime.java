@@ -33,6 +33,7 @@ public final class HookRuntime {
     private static final String TAG = "XLikesSync";
     private static final String EXTRA_BLOCKED = "xlikes_blocked";
     private static final String EXTRA_FAV_ID = "xlikes_fav_id";
+    private static final String EXTRA_ACCOUNT_ID = "xlikes_account_id";
     private static final int MAX_JSON_BYTES = 12 * 1024 * 1024;
 
     private final Context context;
@@ -61,6 +62,7 @@ public final class HookRuntime {
     private volatile String lastError = "";
     private volatile String xVersion = "";
     private volatile String hookTarget = "";
+    private volatile String lastAccountId = "";
 
     private final GraphQlLikePatcher.IdLookup idLookup = new GraphQlLikePatcher.IdLookup() {
         @Override
@@ -196,6 +198,7 @@ public final class HookRuntime {
             stats.putInt(Config.S_PATCHED_CACHE_SIZE, patchedIds.size());
             stats.putString(Config.S_LAST_ERROR, lastError);
             stats.putLong(Config.S_LAST_HEARTBEAT_TS, System.currentTimeMillis());
+            stats.putString(Config.S_LAST_ACCOUNT_ID, lastAccountId);
             context.getContentResolver().call(
                     SyncProvider.BASE_URI, SyncProvider.METHOD_REPORT_STATS, null, stats);
         } catch (Throwable ignored) {
@@ -219,6 +222,13 @@ public final class HookRuntime {
                     boolean isRestFav = isRestFavoriteUrl(url);
                     if (!isGql && !isRestFav) {
                         return;
+                    }
+                    String reqUid = OkHttpBridge.extractAccountIdFromHeaders(
+                            bridge.getRequestHeader(req, "Authorization"),
+                            bridge.getRequestHeader(req, "Cookie"),
+                            bridge.getRequestHeader(req, "x-act-as-user-id"));
+                    if (!reqUid.isEmpty()) {
+                        lastAccountId = reqUid;
                     }
                     String method = bridge.getRequestMethod(req);
                     String body = "POST".equalsIgnoreCase(method) ? bridge.readRequestBodySafely(req) : "";
@@ -252,6 +262,10 @@ public final class HookRuntime {
                         }
                     } else if (fav && tid > 0) {
                         param.setObjectExtra(EXTRA_FAV_ID, Long.valueOf(tid));
+                        String uidToUse = !reqUid.isEmpty() ? reqUid : lastAccountId;
+                        if (!uidToUse.isEmpty()) {
+                            param.setObjectExtra(EXTRA_ACCOUNT_ID, uidToUse);
+                        }
                         action = "FAV_TRACKED";
                     }
 
@@ -294,9 +308,13 @@ public final class HookRuntime {
                                 scheduleSavePatchedCache();
                             }
                             if (pushLikes) {
+                                Object acctObj = param.getObjectExtra(EXTRA_ACCOUNT_ID);
+                                String favUid = acctObj instanceof String ? (String) acctObj : lastAccountId;
                                 likesPushed.incrementAndGet();
-                                pushLikeToProvider(favId);
-                                XposedBridge.log(TAG + ": pushed new like " + favId + " (http " + code + ")");
+                                pushLikeToProvider(favId, favUid != null ? favUid : "");
+                                XposedBridge.log(TAG + ": pushed new like " + favId
+                                        + " uid=" + (favUid != null && !favUid.isEmpty() ? favUid : "-")
+                                        + " (http " + code + ")");
                             }
                             scheduleReportStats();
                         }
@@ -376,16 +394,21 @@ public final class HookRuntime {
         return GraphQlLikePatcher.extractTweetId(url);
     }
 
-    private void pushLikeToProvider(final long tweetId) {
+    private void pushLikeToProvider(final long tweetId, final String accountId) {
+        final String cleanUid = accountId != null ? accountId.trim() : "";
         bg.execute(new Runnable() {
             @Override
             public void run() {
                 try {
+                    Bundle extras = new Bundle();
+                    if (!cleanUid.isEmpty()) {
+                        extras.putString(Config.EXTRA_ACCOUNT_ID, cleanUid);
+                    }
                     context.getContentResolver().call(
                             SyncProvider.BASE_URI,
                             SyncProvider.METHOD_PUSH_LIKE,
                             String.valueOf(tweetId),
-                            null);
+                            extras);
                 } catch (Throwable t) {
                     lastError = "push_like: " + t.getClass().getSimpleName();
                 }

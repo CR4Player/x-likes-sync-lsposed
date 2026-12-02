@@ -4,9 +4,13 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 
 /** Shared constants and device-protected storage helpers. */
 public final class Config {
@@ -34,6 +38,12 @@ public final class Config {
     public static final String K_PENDING_PUSH_IDS = "pending_push_ids";
     public static final String K_COLOR_MODE = "color_mode";
 
+    public static final String K_PROFILE_FILTER_CUSTOM = "profile_filter_custom";
+    public static final String K_SELECTED_PROFILE_IDS = "selected_profile_ids";
+    public static final String K_PROFILES_CACHE_JSON = "profiles_cache_json";
+    public static final String K_IMPORT_PROFILE_ID = "import_profile_id";
+    public static final String K_LAST_PUSH_STATUS = "last_push_status";
+
     public static final String S_HOOK_ACTIVE = "hook_active";
     public static final String S_X_VERSION = "x_version";
     public static final String S_HOOK_TARGET = "hook_target";
@@ -44,6 +54,9 @@ public final class Config {
     public static final String S_PATCHED_CACHE_SIZE = "patched_cache_size";
     public static final String S_LAST_ERROR = "last_error";
     public static final String S_LAST_HEARTBEAT_TS = "last_heartbeat_ts";
+    public static final String S_LAST_ACCOUNT_ID = "last_account_id";
+
+    public static final String EXTRA_ACCOUNT_ID = "account_id";
 
     private Config() {
     }
@@ -81,5 +94,46 @@ public final class Config {
     public static Set<String> getPendingPushIds(SharedPreferences sp) {
         Set<String> raw = sp.getStringSet(K_PENDING_PUSH_IDS, Collections.<String>emptySet());
         return raw == null ? new HashSet<String>() : new HashSet<String>(raw);
+    }
+
+    public static Set<Integer> parseProfileIdCsv(String csv) {
+        Set<Integer> out = new TreeSet<Integer>();
+        if (csv == null || csv.trim().isEmpty()) {
+            return out;
+        }
+        for (String part : csv.split(",")) {
+            String trimmed = part.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            try {
+                int id = Integer.parseInt(trimmed);
+                if (id > 0) {
+                    out.add(id);
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return out;
+    }
+
+    public static String formatProfileIdCsv(Collection<Integer> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return "";
+        }
+        Set<Integer> sorted = new TreeSet<Integer>();
+        for (Integer id : ids) {
+            if (id != null && id > 0) {
+                sorted.add(id);
+            }
+        }
+        if (sorted.isEmpty()) {
+            return "";
+        }
+        List<String> parts = new ArrayList<String>(sorted.size());
+        for (Integer id : sorted) {
+            parts.add(String.valueOf(id));
+        }
+        return String.join(",", parts);
     }
 }

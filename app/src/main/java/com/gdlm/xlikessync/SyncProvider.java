@@ -79,9 +79,10 @@ public class SyncProvider extends ContentProvider {
         }
         if (METHOD_PUSH_LIKE.equals(method)) {
             long tweetId = IdStore.parsePositiveLong(arg);
+            String accountId = extras != null ? extras.getString(Config.EXTRA_ACCOUNT_ID, "") : "";
             Bundle out = new Bundle();
             if (tweetId > 0) {
-                NasSyncClient.pushLikeAsync(ctx, tweetId);
+                NasSyncClient.pushLikeAsync(ctx, tweetId, accountId);
                 out.putBoolean("ok", true);
             } else {
                 out.putBoolean("ok", false);
@@ -120,6 +121,9 @@ public class SyncProvider extends ContentProvider {
                 }
                 if (extras.containsKey(Config.S_LAST_HEARTBEAT_TS)) {
                     ed.putLong(Config.S_LAST_HEARTBEAT_TS, extras.getLong(Config.S_LAST_HEARTBEAT_TS));
+                }
+                if (extras.containsKey(Config.S_LAST_ACCOUNT_ID)) {
+                    ed.putString(Config.S_LAST_ACCOUNT_ID, extras.getString(Config.S_LAST_ACCOUNT_ID, ""));
                 }
                 ed.commit();
             }

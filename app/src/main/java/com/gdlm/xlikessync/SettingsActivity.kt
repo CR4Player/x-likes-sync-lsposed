@@ -105,6 +105,12 @@ data class UiSnapshot(
     val pendingPushCount: Int = 0,
     val lastSyncTs: Long = 0L,
     val lastSyncStatus: String = "",
+    val profiles: List<NasSyncClient.ProfileInfo> = emptyList(),
+    val profileFilterCustom: Boolean = false,
+    val selectedProfileIds: Set<Int> = emptySet(),
+    val importProfileId: Int = 0,
+    val lastAccountId: String = "",
+    val lastPushStatus: String = "",
 ) {
     val lastSyncSummary: String
         get() {
@@ -246,13 +252,20 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                     if (parsedIds.isEmpty()) {
                         "未在文件中解析到有效推文 ID"
                     } else {
+                        val sp = Config.prefs(context)
                         val hasServer = Config.normalizeServerUrl(
-                            Config.prefs(context).getString(Config.K_SERVER_URL, "")
+                            sp.getString(Config.K_SERVER_URL, "")
                         ).isNotEmpty()
+                        val cachedProfiles = NasSyncClient.loadCachedProfiles(sp)
+                        val selectedImportId = sp.getInt(Config.K_IMPORT_PROFILE_ID, 0)
+                        val targetProfile = cachedProfiles.firstOrNull { it.id == selectedImportId }
+                            ?: cachedProfiles.firstOrNull { it.identityReady && it.isDefault }
+                            ?: cachedProfiles.firstOrNull { it.identityReady }
                         val res = NasSyncClient.importLocalIds(
                             context.applicationContext,
                             parsedIds,
                             hasServer,
+                            targetProfile,
                         )
                         "解析 ${parsedIds.size} 条，当前归档 ${res.count} 条（${res.message}）"
                     }
@@ -263,6 +276,20 @@ private fun XLikesSyncApp(initialColorMode: Int) {
             syncing = false
             reloadSnapshot()
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun refreshProfiles() {
+        if (syncing) return
+        saveServerAndToken(showToast = false)
+        syncing = true
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                NasSyncClient.fetchProfiles(context.applicationContext)
+            }
+            syncing = false
+            reloadSnapshot()
+            Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -359,6 +386,23 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                         onPickLikeJs = { likeJsLauncher.launch(arrayOf("*/*")) },
                         onSelectInterval = { minutes ->
                             persistPref { putInt(Config.K_SYNC_INTERVAL_MIN, minutes) }
+                        },
+                        onRefreshProfiles = { refreshProfiles() },
+                        onToggleProfileFilter = { profileId, checked ->
+                            val curSet = if (snapshot.profileFilterCustom) {
+                                snapshot.selectedProfileIds
+                            } else {
+                                snapshot.profiles.map { it.id }.toSet()
+                            }
+                            val nextSet = if (checked) curSet + profileId else curSet - profileId
+                            persistPref {
+                                putBoolean(Config.K_PROFILE_FILTER_CUSTOM, true)
+                                putString(Config.K_SELECTED_PROFILE_IDS, Config.formatProfileIdCsv(nextSet))
+                                putString(Config.K_ETAG, "")
+                            }
+                        },
+                        onSelectImportProfile = { profileId ->
+                            persistPref { putInt(Config.K_IMPORT_PROFILE_ID, profileId) }
                         },
                     )
 
@@ -474,6 +518,14 @@ private fun loadSnapshot(context: android.content.Context): UiSnapshot {
         pendingPushCount = Config.getPendingPushIds(sp).size,
         lastSyncTs = sp.getLong(Config.K_LAST_SYNC_TS, 0L),
         lastSyncStatus = sp.getString(Config.K_LAST_SYNC_STATUS, "") ?: "",
+        profiles = NasSyncClient.loadCachedProfiles(sp),
+        profileFilterCustom = sp.getBoolean(Config.K_PROFILE_FILTER_CUSTOM, false),
+        selectedProfileIds = Config.parseProfileIdCsv(
+            sp.getString(Config.K_SELECTED_PROFILE_IDS, "") ?: ""
+        ),
+        importProfileId = sp.getInt(Config.K_IMPORT_PROFILE_ID, 0),
+        lastAccountId = st.getString(Config.S_LAST_ACCOUNT_ID, "") ?: "",
+        lastPushStatus = sp.getString(Config.K_LAST_PUSH_STATUS, "") ?: "",
     )
 }
 

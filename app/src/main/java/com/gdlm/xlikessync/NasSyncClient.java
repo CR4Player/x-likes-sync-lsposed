@@ -19,8 +19,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.HashSet;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -32,6 +34,7 @@ public final class NasSyncClient {
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 25_000;
     private static final int PUSH_BATCH_SIZE = 2000;
+    private static final int MAX_RESP_BYTES = 512 * 1024;
 
     private static final Object SYNC_LOCK = new Object();
     private static final Object FILE_LOCK = new Object();
@@ -67,6 +70,225 @@ public final class NasSyncClient {
         }
     }
 
+    public static final class ProfileInfo {
+        public final int id;
+        public final String name;
+        public final boolean isDefault;
+        public final int count;
+        public final String archiveName;
+        public final String accountId;
+        public final String accountHandle;
+        public final boolean identityReady;
+
+        public ProfileInfo(
+                int id,
+                String name,
+                boolean isDefault,
+                int count,
+                String archiveName,
+                String accountId,
+                String accountHandle,
+                boolean identityReady) {
+            this.id = id;
+            this.name = name;
+            this.isDefault = isDefault;
+            this.count = count;
+            this.archiveName = archiveName;
+            this.accountId = accountId;
+            this.accountHandle = accountHandle;
+            this.identityReady = identityReady;
+        }
+
+        public String displayLabel() {
+            StringBuilder sb = new StringBuilder(name);
+            if (isDefault) {
+                sb.append(" (默认)");
+            }
+            if (!accountHandle.isEmpty()) {
+                sb.append(" · @").append(accountHandle);
+            } else if (!accountId.isEmpty()) {
+                sb.append(" · UID ").append(accountId);
+            }
+            return sb.toString();
+        }
+    }
+
+    public static final class ProfilesResult {
+        public final boolean ok;
+        public final int httpCode;
+        public final List<ProfileInfo> profiles;
+        public final String message;
+
+        public ProfilesResult(boolean ok, int httpCode, List<ProfileInfo> profiles, String message) {
+            this.ok = ok;
+            this.httpCode = httpCode;
+            this.profiles = profiles != null ? profiles : Collections.<ProfileInfo>emptyList();
+            this.message = message;
+        }
+    }
+
+    public static final class PendingEntry {
+        public final String accountId;
+        public final String tweetId;
+
+        public PendingEntry(String accountId, String tweetId) {
+            this.accountId = accountId != null ? accountId : "";
+            this.tweetId = tweetId != null ? tweetId : "";
+        }
+    }
+
+    private static final class PostResult {
+        final int httpCode;
+        final String reason;
+        final String profileName;
+        final String error;
+
+        PostResult(int httpCode, String reason, String profileName, String error) {
+            this.httpCode = httpCode;
+            this.reason = reason != null ? reason : "";
+            this.profileName = profileName != null ? profileName : "";
+            this.error = error != null ? error : "";
+        }
+
+        boolean isOk() {
+            return httpCode >= 200 && httpCode < 300;
+        }
+    }
+
+    public static String encodePendingEntry(String accountId, long tweetId) {
+        String cleanUid = accountId != null ? accountId.trim() : "";
+        return cleanUid.isEmpty() ? String.valueOf(tweetId) : (cleanUid + ":" + tweetId);
+    }
+
+    public static PendingEntry parsePendingEntry(String raw) {
+        if (raw == null) {
+            return new PendingEntry("", "");
+        }
+        String trimmed = raw.trim();
+        int colon = trimmed.indexOf(':');
+        if (colon >= 0) {
+            String uid = trimmed.substring(0, colon).trim();
+            long tid = IdStore.parsePositiveLong(trimmed.substring(colon + 1));
+            return tid > 0 ? new PendingEntry(uid, String.valueOf(tid)) : new PendingEntry("", "");
+        }
+        long tid = IdStore.parsePositiveLong(trimmed);
+        return tid > 0 ? new PendingEntry("", String.valueOf(tid)) : new PendingEntry("", "");
+    }
+
+    public static List<ProfileInfo> parseProfilesJson(String json) {
+        List<ProfileInfo> out = new ArrayList<ProfileInfo>();
+        if (json == null || json.trim().isEmpty()) {
+            return out;
+        }
+        try {
+            JSONObject root = new JSONObject(json);
+            JSONArray arr = root.optJSONArray("profiles");
+            if (arr == null) {
+                return out;
+            }
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj == null) {
+                    continue;
+                }
+                int id = obj.optInt("id", 0);
+                if (id <= 0) {
+                    continue;
+                }
+                String name = obj.optString("name", "档案 #" + id).trim();
+                if (name.isEmpty()) {
+                    name = "档案 #" + id;
+                }
+                boolean isDefault = obj.optBoolean("is_default", false);
+                int count = obj.optInt("count", 0);
+                String archiveName = obj.optString("archive_name", "");
+                String accountId = obj.optString("account_id", "").trim();
+                String accountHandle = obj.optString("account_handle", "").trim();
+                if (accountHandle.startsWith("@")) {
+                    accountHandle = accountHandle.substring(1).trim();
+                }
+                boolean identityReady = obj.has("identity_ready")
+                        ? obj.optBoolean("identity_ready", false)
+                        : (!accountId.isEmpty() || !accountHandle.isEmpty());
+                out.add(new ProfileInfo(id, name, isDefault, count, archiveName,
+                        accountId, accountHandle, identityReady));
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    public static List<ProfileInfo> loadCachedProfiles(SharedPreferences sp) {
+        if (sp == null) {
+            return Collections.emptyList();
+        }
+        return parseProfilesJson(sp.getString(Config.K_PROFILES_CACHE_JSON, ""));
+    }
+
+    public static ProfilesResult fetchProfiles(Context ctx) {
+        SharedPreferences sp = Config.prefs(ctx);
+        String server = Config.normalizeServerUrl(sp.getString(Config.K_SERVER_URL, ""));
+        String token = (sp.getString(Config.K_SYNC_TOKEN, "") + "").trim();
+        if (server.isEmpty() || token.isEmpty()) {
+            return new ProfilesResult(false, 0, loadCachedProfiles(sp), "未配置 NAS 地址或 Token");
+        }
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(server + "/api/archive/twitter-profiles");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(READ_TIMEOUT_MS);
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+            conn.setRequestProperty("Accept", "application/json");
+            int code = conn.getResponseCode();
+            InputStream stream = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            String body = readStreamUtf8Capped(stream, MAX_RESP_BYTES);
+            if (code >= 200 && code < 300) {
+                List<ProfileInfo> list = parseProfilesJson(body);
+                sp.edit().putString(Config.K_PROFILES_CACHE_JSON, body).apply();
+                return new ProfilesResult(true, code, list, "已获取 " + list.size() + " 个服务器凭据");
+            }
+            return new ProfilesResult(false, code, loadCachedProfiles(sp), "获取凭据列表失败: HTTP " + code);
+        } catch (Throwable t) {
+            return new ProfilesResult(false, 0, loadCachedProfiles(sp),
+                    "连接失败: " + t.getClass().getSimpleName());
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    private static boolean isAccountSelectedForDisplay(SharedPreferences sp, String accountId) {
+        if (!sp.getBoolean(Config.K_PROFILE_FILTER_CUSTOM, false)) {
+            return true;
+        }
+        Set<Integer> selected = Config.parseProfileIdCsv(sp.getString(Config.K_SELECTED_PROFILE_IDS, ""));
+        if (selected.isEmpty()) {
+            return false;
+        }
+        if (accountId == null || accountId.trim().isEmpty()) {
+            return false;
+        }
+        String cleanUid = accountId.trim();
+        List<ProfileInfo> profiles = loadCachedProfiles(sp);
+        if (profiles.isEmpty()) {
+            return true;
+        }
+        ProfileInfo matched = null;
+        for (ProfileInfo p : profiles) {
+            if (cleanUid.equals(p.accountId)) {
+                matched = p;
+                break;
+            }
+        }
+        if (matched == null) {
+            return true;
+        }
+        return selected.contains(matched.id);
+    }
+
     public static void syncIfDueAsync(final Context ctx) {
         final SharedPreferences sp = Config.prefs(ctx);
         int intervalMin = sp.getInt(Config.K_SYNC_INTERVAL_MIN, 30);
@@ -99,19 +321,72 @@ public final class NasSyncClient {
     }
 
     public static void pushLikeAsync(final Context ctx, final long tweetId) {
+        pushLikeAsync(ctx, tweetId, "");
+    }
+
+    public static void pushLikeAsync(final Context ctx, final long tweetId, final String accountId) {
         if (tweetId <= 0) {
             return;
         }
+        final String cleanUid = accountId != null ? accountId.trim() : "";
         final String tidStr = String.valueOf(tweetId);
-        // Immediately persist into local ids.bin so restarts or refreshes see it right away.
+        final SharedPreferences sp = Config.prefs(ctx);
+        if (cleanUid.isEmpty()) {
+            sp.edit().putString(Config.K_LAST_PUSH_STATUS, "未检测到当前 X 账号 UID，已跳过回传").apply();
+            return;
+        }
+        final String pendingEntry = encodePendingEntry(cleanUid, tweetId);
+
+        if (isAccountSelectedForDisplay(sp, cleanUid)) {
+            persistSingleLocalId(ctx, sp, tweetId);
+        }
+
+        EXEC.execute(new Runnable() {
+            @Override
+            public void run() {
+                String server = Config.normalizeServerUrl(sp.getString(Config.K_SERVER_URL, ""));
+                String token = (sp.getString(Config.K_SYNC_TOKEN, "") + "").trim();
+                if (server.isEmpty() || token.isEmpty()) {
+                    addPendingId(sp, pendingEntry);
+                    sp.edit().putString(Config.K_LAST_PUSH_STATUS, "未配置 NAS，已加入待补传队列").apply();
+                    return;
+                }
+                try {
+                    PostResult pr = postIds(
+                            server, token, Collections.singletonList(tidStr), "browser", cleanUid, "", 0);
+                    if (pr.isOk()) {
+                        if (isAccountSelectedForDisplay(sp, cleanUid)) {
+                            persistSingleLocalId(ctx, sp, tweetId);
+                        }
+                        String target = !pr.profileName.isEmpty() ? pr.profileName : ("UID " + cleanUid);
+                        sp.edit().putString(Config.K_LAST_PUSH_STATUS, "已回传至「" + target + "」").apply();
+                    } else if (pr.httpCode == HttpURLConnection.HTTP_FORBIDDEN) {
+                        String detail = !pr.error.isEmpty()
+                                ? pr.error
+                                : ("UID " + cleanUid + " 未匹配服务器凭据，已拒绝回传");
+                        sp.edit().putString(Config.K_LAST_PUSH_STATUS, detail).apply();
+                    } else {
+                        addPendingId(sp, pendingEntry);
+                        sp.edit().putString(Config.K_LAST_PUSH_STATUS,
+                                "回传失败已排队 (HTTP " + pr.httpCode + ")").apply();
+                    }
+                } catch (Throwable t) {
+                    addPendingId(sp, pendingEntry);
+                    sp.edit().putString(Config.K_LAST_PUSH_STATUS,
+                            "网络异常已排队: " + t.getClass().getSimpleName()).apply();
+                }
+            }
+        });
+    }
+
+    private static void persistSingleLocalId(Context ctx, SharedPreferences sp, long tweetId) {
         synchronized (FILE_LOCK) {
             try {
                 File f = Config.idsFile(ctx);
                 long[] cur = IdStore.readSortedIds(f);
                 if (!IdStore.contains(cur, tweetId)) {
-                    long[] next = IdStore.mergeAndDeduplicate(cur, Arrays.asList(tweetId));
+                    long[] next = IdStore.mergeAndDeduplicate(cur, Collections.singletonList(tweetId));
                     IdStore.writeSortedIds(f, next);
-                    SharedPreferences sp = Config.prefs(ctx);
                     long ver = sp.getLong(Config.K_IDS_VERSION, 0L) + 1L;
                     sp.edit()
                             .putLong(Config.K_IDS_VERSION, ver)
@@ -121,30 +396,17 @@ public final class NasSyncClient {
             } catch (Throwable ignored) {
             }
         }
-
-        EXEC.execute(new Runnable() {
-            @Override
-            public void run() {
-                SharedPreferences sp = Config.prefs(ctx);
-                String server = Config.normalizeServerUrl(sp.getString(Config.K_SERVER_URL, ""));
-                String token = (sp.getString(Config.K_SYNC_TOKEN, "") + "").trim();
-                if (server.isEmpty() || token.isEmpty()) {
-                    addPendingId(sp, tidStr);
-                    return;
-                }
-                try {
-                    int code = postIds(server, token, Arrays.asList(tidStr), "browser");
-                    if (code < 200 || code >= 300) {
-                        addPendingId(sp, tidStr);
-                    }
-                } catch (Throwable t) {
-                    addPendingId(sp, tidStr);
-                }
-            }
-        });
     }
 
     public static SyncResult importLocalIds(Context ctx, Collection<Long> ids, boolean uploadToNas) {
+        return importLocalIds(ctx, ids, uploadToNas, null);
+    }
+
+    public static SyncResult importLocalIds(
+            Context ctx,
+            Collection<Long> ids,
+            boolean uploadToNas,
+            ProfileInfo targetProfile) {
         if (ids == null || ids.isEmpty()) {
             return new SyncResult(false, false, 0, Config.prefs(ctx).getInt(Config.K_IDS_COUNT, 0),
                     "未解析到有效的 Tweet ID");
@@ -182,6 +444,30 @@ public final class NasSyncClient {
                     "已导入本地缓存（未配置 NAS，跳过上传），共 " + totalCount + " 条");
         }
 
+        ProfileInfo resolved = targetProfile;
+        if (resolved == null) {
+            ProfilesResult profRes = fetchProfiles(ctx);
+            List<ProfileInfo> candidates = profRes.profiles;
+            for (ProfileInfo p : candidates) {
+                if (p.identityReady && p.isDefault) {
+                    resolved = p;
+                    break;
+                }
+            }
+            if (resolved == null) {
+                for (ProfileInfo p : candidates) {
+                    if (p.identityReady) {
+                        resolved = p;
+                        break;
+                    }
+                }
+            }
+        }
+        if (resolved == null || !resolved.identityReady) {
+            return new SyncResult(true, false, 0, totalCount,
+                    "已导入本地缓存；请先在 NAS 绑定该凭据的 X UID / @handle 后再上传");
+        }
+
         List<String> list = new ArrayList<String>(ids.size());
         for (Long id : ids) {
             if (id != null && id > 0) {
@@ -191,14 +477,22 @@ public final class NasSyncClient {
         try {
             for (int i = 0; i < list.size(); i += PUSH_BATCH_SIZE) {
                 int end = Math.min(i + PUSH_BATCH_SIZE, list.size());
-                int code = postIds(server, token, list.subList(i, end), "archive_js");
-                if (code < 200 || code >= 300) {
-                    return new SyncResult(true, false, code, totalCount,
-                            "本地已导入 " + ids.size() + " 条，上传 NAS 返回 HTTP " + code);
+                PostResult pr = postIds(
+                        server,
+                        token,
+                        list.subList(i, end),
+                        "archive_js",
+                        resolved.accountId,
+                        resolved.accountHandle,
+                        resolved.id);
+                if (!pr.isOk()) {
+                    String errDetail = !pr.error.isEmpty() ? pr.error : ("HTTP " + pr.httpCode);
+                    return new SyncResult(true, false, pr.httpCode, totalCount,
+                            "本地已导入 " + ids.size() + " 条，上传 NAS 失败：" + errDetail);
                 }
             }
             return new SyncResult(true, false, 200, totalCount,
-                    "已导入 " + ids.size() + " 条并同步至 NAS（总计 " + totalCount + " 条）");
+                    "已导入 " + ids.size() + " 条并同步至「" + resolved.name + "」（本地共 " + totalCount + " 条）");
         } catch (IOException e) {
             return new SyncResult(true, false, 0, totalCount,
                     "本地已导入，上传 NAS 失败: " + e.getMessage());
@@ -217,13 +511,45 @@ public final class NasSyncClient {
                 return new SyncResult(false, false, 0, curCount, msg);
             }
 
-            // Step A: Flush pending offline/failed pushes before pulling.
+            // Step A: Refresh server profile directory for identity & display filtering.
+            fetchProfiles(ctx);
+
+            // Step B: Flush pending offline/failed pushes per account before pulling.
             flushPendingPushes(sp, server, token);
 
-            // Step B: Pull unified IDs from NAS.
+            boolean customFilter = sp.getBoolean(Config.K_PROFILE_FILTER_CUSTOM, false);
+            Set<Integer> selectedProfiles = Config.parseProfileIdCsv(
+                    sp.getString(Config.K_SELECTED_PROFILE_IDS, ""));
+            long now = System.currentTimeMillis();
+
+            if (customFilter && selectedProfiles.isEmpty()) {
+                synchronized (FILE_LOCK) {
+                    try {
+                        IdStore.writeSortedIds(Config.idsFile(ctx), new long[0]);
+                    } catch (IOException ignored) {
+                    }
+                    long ver = sp.getLong(Config.K_IDS_VERSION, 0L) + 1L;
+                    String msg = "未勾选任何凭据（本地展示已清空）";
+                    sp.edit()
+                            .putLong(Config.K_IDS_VERSION, ver)
+                            .putInt(Config.K_IDS_COUNT, 0)
+                            .putLong(Config.K_LAST_SYNC_TS, now)
+                            .putString(Config.K_ETAG, "")
+                            .putString(Config.K_LAST_SYNC_STATUS, msg)
+                            .apply();
+                    return new SyncResult(true, false, 200, 0, msg);
+                }
+            }
+
+            String endpoint = server + "/api/archive/twitter-ids";
+            if (customFilter) {
+                endpoint += "?profile_ids=" + Config.formatProfileIdCsv(selectedProfiles);
+            }
+
+            // Step C: Pull filtered or unified IDs from NAS.
             HttpURLConnection conn = null;
             try {
-                URL url = new URL(server + "/api/archive/twitter-ids");
+                URL url = new URL(endpoint);
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
@@ -236,7 +562,6 @@ public final class NasSyncClient {
                 }
 
                 int code = conn.getResponseCode();
-                long now = System.currentTimeMillis();
                 if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
                     String msg = "已是最新 (304)，共 " + curCount + " 条";
                     sp.edit()
@@ -262,8 +587,9 @@ public final class NasSyncClient {
                     Set<String> pending = Config.getPendingPushIds(sp);
                     List<Long> extra = new ArrayList<Long>(pending.size());
                     for (String s : pending) {
-                        long v = IdStore.parsePositiveLong(s);
-                        if (v > 0) {
+                        PendingEntry entry = parsePendingEntry(s);
+                        long v = IdStore.parsePositiveLong(entry.tweetId);
+                        if (v > 0 && isAccountSelectedForDisplay(sp, entry.accountId)) {
                             extra.add(v);
                         }
                     }
@@ -305,44 +631,92 @@ public final class NasSyncClient {
         if (pending.isEmpty()) {
             return;
         }
-        List<String> list = new ArrayList<String>(pending);
-        List<String> flushed = new ArrayList<String>();
+
+        List<String> toRemove = new ArrayList<String>();
+        Map<String, List<String>> rawByUid = new LinkedHashMap<String, List<String>>();
+        Map<String, List<String>> tidsByUid = new LinkedHashMap<String, List<String>>();
+
+        for (String raw : pending) {
+            PendingEntry entry = parsePendingEntry(raw);
+            if (entry.tweetId.isEmpty() || entry.accountId.isEmpty()) {
+                toRemove.add(raw);
+                continue;
+            }
+            List<String> rawList = rawByUid.get(entry.accountId);
+            if (rawList == null) {
+                rawList = new ArrayList<String>();
+                rawByUid.put(entry.accountId, rawList);
+                tidsByUid.put(entry.accountId, new ArrayList<String>());
+            }
+            rawList.add(raw);
+            tidsByUid.get(entry.accountId).add(entry.tweetId);
+        }
+
         try {
-            for (int i = 0; i < list.size(); i += PUSH_BATCH_SIZE) {
-                int end = Math.min(i + PUSH_BATCH_SIZE, list.size());
-                List<String> chunk = list.subList(i, end);
-                int code = postIds(server, token, chunk, "browser");
-                if (code >= 200 && code < 300) {
-                    flushed.addAll(chunk);
-                } else {
-                    break;
+            for (Map.Entry<String, List<String>> group : tidsByUid.entrySet()) {
+                String uid = group.getKey();
+                List<String> tids = group.getValue();
+                List<String> raws = rawByUid.get(uid);
+                for (int i = 0; i < tids.size(); i += PUSH_BATCH_SIZE) {
+                    int end = Math.min(i + PUSH_BATCH_SIZE, tids.size());
+                    PostResult pr = postIds(
+                            server, token, tids.subList(i, end), "browser", uid, "", 0);
+                    if (pr.isOk()) {
+                        toRemove.addAll(raws.subList(i, end));
+                    } else if (pr.httpCode == HttpURLConnection.HTTP_FORBIDDEN) {
+                        toRemove.addAll(raws.subList(i, end));
+                        sp.edit().putString(
+                                Config.K_LAST_PUSH_STATUS,
+                                !pr.error.isEmpty()
+                                        ? pr.error
+                                        : ("UID " + uid + " 未匹配服务器凭据，已放弃补传")).apply();
+                    } else {
+                        break;
+                    }
                 }
             }
         } catch (Throwable ignored) {
         }
-        if (!flushed.isEmpty()) {
+
+        if (!toRemove.isEmpty()) {
             synchronized (FILE_LOCK) {
                 Set<String> cur = Config.getPendingPushIds(sp);
-                cur.removeAll(flushed);
+                cur.removeAll(toRemove);
                 sp.edit().putStringSet(Config.K_PENDING_PUSH_IDS, cur).apply();
             }
         }
     }
 
-    private static void addPendingId(SharedPreferences sp, String idStr) {
+    private static void addPendingId(SharedPreferences sp, String entry) {
         synchronized (FILE_LOCK) {
             Set<String> cur = Config.getPendingPushIds(sp);
-            if (cur.add(idStr)) {
+            if (cur.add(entry)) {
                 sp.edit().putStringSet(Config.K_PENDING_PUSH_IDS, cur).apply();
             }
         }
     }
 
-    private static int postIds(String server, String token, List<String> ids, String source) throws IOException {
+    private static PostResult postIds(
+            String server,
+            String token,
+            List<String> ids,
+            String source,
+            String accountId,
+            String accountHandle,
+            int profileId) throws IOException {
         JSONObject payload = new JSONObject();
         try {
             payload.put("add", new JSONArray(ids));
             payload.put("source", source);
+            if (accountId != null && !accountId.trim().isEmpty()) {
+                payload.put("account_id", accountId.trim());
+            }
+            if (accountHandle != null && !accountHandle.trim().isEmpty()) {
+                payload.put("account_handle", accountHandle.trim());
+            }
+            if (profileId > 0) {
+                payload.put("profile_id", profileId);
+            }
         } catch (Exception e) {
             throw new IOException("Failed to serialize JSON", e);
         }
@@ -364,8 +738,21 @@ public final class NasSyncClient {
                 os.flush();
             }
             int code = conn.getResponseCode();
-            drainQuietly(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
-            return code;
+            String respText = readStreamUtf8Capped(
+                    code >= 400 ? conn.getErrorStream() : conn.getInputStream(), 64 * 1024);
+            String reason = "";
+            String profileName = "";
+            String error = "";
+            if (!respText.isEmpty()) {
+                try {
+                    JSONObject obj = new JSONObject(respText);
+                    reason = obj.optString("reason", "");
+                    profileName = obj.optString("profile_name", "");
+                    error = obj.optString("error", "");
+                } catch (Throwable ignored) {
+                }
+            }
+            return new PostResult(code, reason, profileName, error);
         } finally {
             if (conn != null) {
                 conn.disconnect();
@@ -373,17 +760,22 @@ public final class NasSyncClient {
         }
     }
 
-    private static void drainQuietly(InputStream is) {
+    private static String readStreamUtf8Capped(InputStream is, int maxBytes) {
         if (is == null) {
-            return;
+            return "";
         }
-        try {
-            byte[] buf = new byte[1024];
-            while (is.read(buf) != -1) {
-                // drain
+        try (InputStream stream = is) {
+            StringBuilder sb = new StringBuilder();
+            byte[] buf = new byte[4096];
+            int total = 0;
+            int n;
+            while (total < maxBytes && (n = stream.read(buf, 0, Math.min(buf.length, maxBytes - total))) != -1) {
+                total += n;
+                sb.append(new String(buf, 0, n, StandardCharsets.UTF_8));
             }
-            is.close();
+            return sb.toString();
         } catch (IOException ignored) {
+            return "";
         }
     }
 

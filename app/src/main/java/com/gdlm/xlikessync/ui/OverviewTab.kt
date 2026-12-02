@@ -93,6 +93,23 @@ internal fun LazyListScope.OverviewTab(
                 summary = "扫描 ${snapshot.responsesScanned} · 补亮 ${snapshot.tweetsPatched} · 防误取消 ${snapshot.unfavBlocked} · 回传 ${snapshot.likesPushed}",
             )
             BasicComponent(
+                title = "当前 X 账号校验 UID",
+                summary = if (snapshot.lastAccountId.isNotBlank()) {
+                    val matched = snapshot.profiles.firstOrNull { it.accountId == snapshot.lastAccountId }
+                    if (matched != null) "UID ${snapshot.lastAccountId} · 匹配凭据「${matched.name}」"
+                    else if (snapshot.profiles.isNotEmpty()) "UID ${snapshot.lastAccountId} · 未匹配服务器凭据（回传将被拒绝）"
+                    else "UID ${snapshot.lastAccountId}"
+                } else {
+                    "等待 X 发起请求时自动识别"
+                },
+            )
+            if (snapshot.lastPushStatus.isNotBlank()) {
+                BasicComponent(
+                    title = "最近点赞回传",
+                    summary = snapshot.lastPushStatus,
+                )
+            }
+            BasicComponent(
                 title = "本地保护与待传",
                 summary = "保护缓存 ${snapshot.patchedCacheSize} 条 · 待补传 ${snapshot.pendingPushCount} 条",
             )
