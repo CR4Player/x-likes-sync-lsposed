@@ -56,7 +56,6 @@ import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import com.gdlm.xlikessync.ui.component.liquid.InnerShadow
 import com.gdlm.xlikessync.ui.component.liquid.innerShadow
@@ -250,6 +249,9 @@ fun FloatingBottomBar(
                 val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
                 currentIndex = targetIndex
                 animateToValue(targetIndex.toFloat())
+                if (targetIndex != selectedIndex()) {
+                    onSelected(targetIndex)
+                }
                 animationScope.launch {
                     offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f))
                 }
@@ -268,13 +270,13 @@ fun FloatingBottomBar(
         ).also { holder.instance = it }
     }
 
-    LaunchedEffect(selectedIndex) {
-        snapshotFlow { selectedIndex() }.collectLatest { currentIndex = it }
-    }
-    LaunchedEffect(dampedDragAnimation) {
-        snapshotFlow { currentIndex }.drop(1).collectLatest { index ->
-            dampedDragAnimation.animateToValue(index.toFloat())
-            onSelected(index)
+    LaunchedEffect(selectedIndex, dampedDragAnimation) {
+        snapshotFlow { selectedIndex() }.collectLatest { index ->
+            val changed = index != currentIndex
+            currentIndex = index
+            if (changed) {
+                dampedDragAnimation.animateToValue(index.toFloat())
+            }
         }
     }
 

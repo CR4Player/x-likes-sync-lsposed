@@ -12,6 +12,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -40,6 +43,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.selectable
@@ -56,11 +60,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,6 +93,7 @@ import com.gdlm.xlikessync.ui.component.FloatingBottomBar
 import com.gdlm.xlikessync.ui.component.FloatingBottomBarItem
 import com.gdlm.xlikessync.ui.rememberBlurBackdrop
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -323,6 +330,25 @@ private fun XLikesSyncApp(initialColorMode: Int) {
             val scrollBehaviors = List(tabLabels.size) { MiuixScrollBehavior() }
             val appearanceListState = rememberLazyListState()
             val appearanceScrollBehavior = MiuixScrollBehavior()
+            val pageSwitchAnimationSpec = remember {
+                spring<Float>(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = 260f,
+                )
+            }
+            val subPageEasing = remember { CubicBezierEasing(0.18f, 0.92f, 0.22f, 1.0f) }
+            var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+            var scrollJob by remember { mutableStateOf<Job?>(null) }
+
+            LaunchedEffect(pagerState) {
+                snapshotFlow {
+                    Triple(pagerState.currentPage, pagerState.settledPage, pagerState.isScrollInProgress)
+                }.collect { (current, settled, scrolling) ->
+                    if (scrollJob == null) {
+                        selectedTab = if (scrolling) current else settled
+                    }
+                }
+            }
 
             BackHandler(enabled = showAppearance) {
                 showAppearance = false
@@ -330,12 +356,22 @@ private fun XLikesSyncApp(initialColorMode: Int) {
 
             fun navigateToPage(target: Int) {
                 if (target !in tabLabels.indices) return
-                scope.launch {
-                    pagerState.animateScrollToPage(
-                        page = target,
-                        animationSpec = tween(durationMillis = 280),
-                    )
+                selectedTab = target
+                scrollJob?.cancel()
+                var launched: Job? = null
+                launched = scope.launch {
+                    try {
+                        pagerState.animateScrollToPage(
+                            page = target,
+                            animationSpec = pageSwitchAnimationSpec,
+                        )
+                    } finally {
+                        if (scrollJob === launched) {
+                            scrollJob = null
+                        }
+                    }
                 }
+                scrollJob = launched
             }
 
             AnimatedContent(
@@ -345,15 +381,15 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                     .background(MiuixTheme.colorScheme.surface),
                 transitionSpec = {
                     if (targetState) {
-                        (slideInHorizontally(animationSpec = tween(260)) { it / 3 } +
-                            fadeIn(animationSpec = tween(220))) togetherWith
-                            (slideOutHorizontally(animationSpec = tween(260)) { -it / 5 } +
-                                fadeOut(animationSpec = tween(180)))
+                        (slideInHorizontally(animationSpec = tween(380, easing = subPageEasing)) { it / 3 } +
+                            fadeIn(animationSpec = tween(320, easing = subPageEasing))) togetherWith
+                            (slideOutHorizontally(animationSpec = tween(380, easing = subPageEasing)) { -it / 5 } +
+                                fadeOut(animationSpec = tween(260, easing = subPageEasing)))
                     } else {
-                        (slideInHorizontally(animationSpec = tween(260)) { -it / 5 } +
-                            fadeIn(animationSpec = tween(220))) togetherWith
-                            (slideOutHorizontally(animationSpec = tween(260)) { it / 3 } +
-                                fadeOut(animationSpec = tween(180)))
+                        (slideInHorizontally(animationSpec = tween(380, easing = subPageEasing)) { -it / 5 } +
+                            fadeIn(animationSpec = tween(320, easing = subPageEasing))) togetherWith
+                            (slideOutHorizontally(animationSpec = tween(380, easing = subPageEasing)) { it / 3 } +
+                                fadeOut(animationSpec = tween(260, easing = subPageEasing)))
                     }
                 },
                 label = "rootNavigation",
@@ -436,7 +472,7 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                     val blurSupported = Build.VERSION.SDK_INT >= 33
                     val glassBlurEnabled = snapshot.blurEnabled && blurSupported
                     val glassEnabled = snapshot.liquidGlass && glassBlurEnabled
-                    val currentPage = pagerState.currentPage
+                    val currentPage = selectedTab
                     val currentScroll = scrollBehaviors[currentPage]
 
                     Scaffold(
@@ -482,7 +518,7 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                                             modifier = Modifier
                                                 .widthIn(max = 460.dp)
                                                 .fillMaxWidth(),
-                                            selectedIndex = { pagerState.currentPage },
+                                            selectedIndex = { selectedTab },
                                             onSelected = ::navigateToPage,
                                             backdrop = glassBackdrop,
                                             tabsCount = tabLabels.size,
@@ -547,7 +583,11 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                         ) {
                             HorizontalPager(
                                 state = pagerState,
-                                beyondViewportPageCount = 1,
+                                beyondViewportPageCount = tabLabels.size - 1,
+                                flingBehavior = PagerDefaults.flingBehavior(
+                                    state = pagerState,
+                                    snapAnimationSpec = pageSwitchAnimationSpec,
+                                ),
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .background(surfaceColor),
