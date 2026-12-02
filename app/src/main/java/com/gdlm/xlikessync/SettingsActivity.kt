@@ -317,7 +317,7 @@ private fun XLikesSyncApp(initialColorMode: Int) {
         LocalDensity provides scaledDensity,
     ) {
         MiuixTheme(controller = controller) {
-            val pageTitles = listOf("X 永久红心", "同步与归档", "历史详情", "模块设置")
+            val pageTitles = listOf("XHeart", "同步与归档", "历史详情", "模块设置")
             val tabLabels = listOf("概览", "同步", "历史", "设置")
             val tabIcons = listOf(
                 Icons.Rounded.Favorite,

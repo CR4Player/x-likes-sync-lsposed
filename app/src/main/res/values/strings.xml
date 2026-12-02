@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">X 永久红心同步</string>
-    <string name="xposed_desc">同步 gallery-dl-manager 历史点赞到 X，修正丢失的红心状态并防误取消</string>
+    <string name="app_name">XHeart</string>
+    <string name="xposed_desc">同步 gallery-dl-manager 历史点赞到 X，补全丢失的红心状态并防误取消</string>
 </resources>

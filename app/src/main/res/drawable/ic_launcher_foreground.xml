@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Upper-right orbital sync arc & chevron -->
+    <path
+        android:pathData="M 45.19,26.89 A 28.5,28.5 0 0,1 81.88,48.07"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeAlpha="0.88">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="45"
+                android:startY="27"
+                android:endX="82"
+                android:endY="48">
+                <item android:offset="0.0" android:color="#FFE4DBFF" />
+                <item android:offset="1.0" android:color="#FFFF8CC6" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M 78.0,44.2 L 81.88,48.07 L 83.85,42.95"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeColor="#FFFF8CC6"
+        android:strokeAlpha="0.90" />
+
+    <!-- Lower-left orbital sync arc & chevron -->
+    <path
+        android:pathData="M 62.81,81.11 A 28.5,28.5 0 0,1 26.12,59.93"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeAlpha="0.88">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="63"
+                android:startY="81"
+                android:endX="26"
+                android:endY="60">
+                <item android:offset="0.0" android:color="#FFBFA9FF" />
+                <item android:offset="1.0" android:color="#FFF472B6" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M 30.0,63.8 L 26.12,59.93 L 24.15,65.05"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeColor="#FFF472B6"
+        android:strokeAlpha="0.90" />
+
+    <!-- Soft drop shadow beneath the heart -->
+    <group android:translateY="1.8">
+        <path
+            android:fillColor="#48000000"
+            android:pathData="M 54.00,73.55 Q 52.60,72.52 51.17,71.22 C 41.13,62.11 34.50,56.11 34.50,48.74 C 34.50,42.73 39.22,38.01 45.23,38.01 C 48.62,38.01 51.87,39.59 54.00,42.09 C 56.13,39.59 59.38,38.01 62.78,38.01 C 68.78,38.01 73.50,42.73 73.50,48.74 C 73.50,56.11 66.87,62.11 56.83,71.24 Q 55.40,72.52 54.00,73.55 Z" />
+    </group>
+
+    <!-- Sculpted rose-pink gradient heart -->
+    <path
+        android:pathData="M 54.00,73.55 Q 52.60,72.52 51.17,71.22 C 41.13,62.11 34.50,56.11 34.50,48.74 C 34.50,42.73 39.22,38.01 45.23,38.01 C 48.62,38.01 51.87,39.59 54.00,42.09 C 56.13,39.59 59.38,38.01 62.78,38.01 C 68.78,38.01 73.50,42.73 73.50,48.74 C 73.50,56.11 66.87,62.11 56.83,71.24 Q 55.40,72.52 54.00,73.55 Z"
+        android:strokeWidth="0.75"
+        android:strokeColor="#40FF9ECE">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="36"
+                android:startY="38"
+                android:endX="72"
+                android:endY="73">
+                <item android:offset="0.0" android:color="#FFFF64AE" />
+                <item android:offset="0.48" android:color="#FFF91880" />
+                <item android:offset="1.0" android:color="#FFA80E67" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Delicate curved specular highlight inside the upper-left lobe -->
+    <path
+        android:pathData="M 39.4,47.8 C 39.4,43.9 42.1,41.6 45.6,41.6"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:strokeColor="#50FFFFFF" />
+</vector>

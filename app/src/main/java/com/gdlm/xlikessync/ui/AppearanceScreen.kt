@@ -369,7 +369,7 @@ private fun ThemePreviewCardMiuix(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "X 永久红心",
+                        text = "XHeart",
                         fontSize = 11.sp,
                         color = textColor,
                     )
