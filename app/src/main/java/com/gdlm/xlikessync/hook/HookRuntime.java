@@ -20,11 +20,13 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.Map;
@@ -537,14 +539,21 @@ public final class HookRuntime {
                     responsesScanned.incrementAndGet();
 
                     Set<Long> newlyPatched = new HashSet<Long>();
-                    String patchedJson = GraphQlLikePatcher.patchResponseJson(json, idLookup, newlyPatched, metaSink);
+                    final List<Long> walkedIds = new ArrayList<Long>();
+                    String patchedJson = GraphQlLikePatcher.patchResponseJson(json, idLookup, newlyPatched,
+                            new GraphQlLikePatcher.MetaSink() {
+                                @Override
+                                public void onTweet(long id, TweetMeta meta) {
+                                    metaSink.onTweet(id, meta);
+                                    walkedIds.add(id);
+                                }
+                            });
                     if (patchedJson != null && !newlyPatched.isEmpty()) {
                         param.setResult(bridge.replaceResponseBody(resp, patchedJson));
                         tweetsPatched.addAndGet(newlyPatched.size());
                         if (patchedIds.addAll(newlyPatched)) {
                             scheduleSavePatchedCache();
                         }
-                        flushTweetMeta(newlyPatched);
                         String opName = OkHttpBridge.extractGraphQlOperation(respUrl);
                         String opLabel = opName.isEmpty() ? "GraphQL" : opName;
                         if (newlyPatched.size() <= 8) {
@@ -567,6 +576,16 @@ public final class HookRuntime {
                         }
                         scheduleReportStats();
                     }
+                    // Keep the body of every archived tweet this response happened to carry, not
+                    // just the ones whose heart had to be rewritten: that is what makes a row
+                    // opened from the history page come back with its text.
+                    Set<Long> metaIds = new HashSet<Long>();
+                    for (Long walkedId : walkedIds) {
+                        if (idLookup.contains(walkedId)) {
+                            metaIds.add(walkedId);
+                        }
+                    }
+                    flushTweetMeta(metaIds);
                 } catch (Throwable t) {
                     lastError = "afterHook: " + t.getClass().getSimpleName() + ": " + t.getMessage();
                 }
