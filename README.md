@@ -15,6 +15,22 @@
 - `XBlocker`：拦截 `OkHttp3 / GraphQL` 并移除匹配过滤规则的条目。
 - `x-likes-sync-lsposed`：仅将命中本地归档的推文 `favorited` 修正为 `true` 并按需拦截 `UnfavoriteMutation`，可安全与 `Re:X`、`XBlocker` 同时启用。
 
+## 签名与发布
+
+发布的 APK 使用仓库内 `keystore/xlikes.jks` 签名（自用签名，口令公开写在 `app/build.gradle.kts`
+的默认分支里）。CI 若配置了 `KEYSTORE_BASE64` / `KEYSTORE_PASS` / `KEY_ALIAS` / `KEY_PASS`
+四个 secret，则以 secret 里的密钥为准；没配置时回退到仓库这份，因此 `assembleRelease`
+产出的包永远是已签名、可直接 `adb install` 的版本。
+
+已知限制：仓库里的签名是 v1（JAR signing），不是 v2/v3。本机没有 Android SDK，
+`apksigner` 与 `zipalign` 不可用，而 R8 缩包后包里仍有 `lib/*/libandroidx.graphics.path.so`，
+`jarsigner` 又会打乱 zipalign 的页对齐，导致设了 `extractNativeLibs=false` 的包在安装时报
+`Failed to extract native libraries, res=-2`，真机上装不上。
+
+因此 `app/build.gradle.kts` 里显式写了 `packaging { jniLibs { useLegacyPackaging = true } }`，
+让 native 库走「安装时解压」的路径，不依赖 APK 内的页对齐。等有 Android SDK 的机器可用时，
+可以换成未解压式打包（`useLegacyPackaging = false`），那样启动更快。
+
 ## 后台与存活
 
 X 的进程一启动，hook 就会接管，此时不依赖模块进程：

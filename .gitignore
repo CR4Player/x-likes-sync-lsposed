@@ -5,10 +5,13 @@ build/
 app/build/
 dist/
 dist_ci/
-keystore/
+keystore/*
 tmp/
 *.jks
+!keystore/xlikes.jks
 *.apk
 *.idsig
 **/__pycache__/
+.git-commit-msg.txt
+.tmp-*
 .DS_Store

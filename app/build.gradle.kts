@@ -18,14 +18,24 @@ android {
         versionName = "1.5.1"
     }
 
-    val ksPath = System.getenv("KEYSTORE_PATH")
-    if (!ksPath.isNullOrBlank() && file(ksPath).isFile) {
+    // Release signing. CI can supply a keystore through the KEYSTORE_* variables, and local
+    // builds fall back to the checked-in key so `assembleRelease` is never unsigned: an
+    // unsigned APK fails adb install with INSTALL_PARSE_FAILED_NO_CERTIFICATES.
+    val envKsPath = System.getenv("KEYSTORE_PATH")
+    val repoKs = file("keystore/xlikes.jks")
+    val ksFile = when {
+        !envKsPath.isNullOrBlank() && file(envKsPath).isFile -> file(envKsPath)
+        repoKs.isFile -> repoKs
+        else -> null
+    }
+    if (ksFile != null) {
+        val fromEnv = ksFile != repoKs
         signingConfigs {
             create("release") {
-                storeFile = file(ksPath)
-                storePassword = System.getenv("KEYSTORE_PASS") ?: ""
-                keyAlias = System.getenv("KEY_ALIAS") ?: ""
-                keyPassword = System.getenv("KEY_PASS") ?: ""
+                storeFile = ksFile
+                storePassword = if (fromEnv) System.getenv("KEYSTORE_PASS") ?: "" else "xlikes-sync-store"
+                keyAlias = if (fromEnv) System.getenv("KEY_ALIAS") ?: "" else "xlikes"
+                keyPassword = if (fromEnv) System.getenv("KEY_PASS") ?: "" else "xlikes-sync-store"
             }
         }
     }
@@ -45,6 +55,15 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    packaging {
+        jniLibs {
+            // Leave the default (true). Uncompressed libs only install when the archive is
+            // page-aligned, and zipalign is unavailable offline; AGP's own zipalign step in
+            // CI keeps this safe, but a locally re-signed build would not install.
+            useLegacyPackaging = true
+        }
     }
 
     compileOptions {
