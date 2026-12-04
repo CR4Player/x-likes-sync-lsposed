@@ -89,6 +89,7 @@ import com.gdlm.xlikessync.ui.AppearanceScreen
 import com.gdlm.xlikessync.ui.BlurredBar
 import com.gdlm.xlikessync.ui.HistoryTab
 import com.gdlm.xlikessync.ui.LocalDarkTheme
+import com.gdlm.xlikessync.ui.NoRubberBandOverscroll
 import com.gdlm.xlikessync.ui.OverviewTab
 import com.gdlm.xlikessync.ui.SettingsTab
 import com.gdlm.xlikessync.ui.SyncTab
@@ -331,381 +332,389 @@ private fun XLikesSyncApp(initialColorMode: Int) {
         LocalDensity provides scaledDensity,
     ) {
         MiuixTheme(controller = controller) {
-            val pageTitles = listOf("XHeart", "同步与归档", "历史详情", "模块设置")
-            val tabLabels = listOf("概览", "同步", "历史", "设置")
-            val tabIcons = listOf(
-                Icons.Rounded.Favorite,
-                Icons.Rounded.Sync,
-                Icons.Rounded.History,
-                Icons.Rounded.Settings,
-            )
-            val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabLabels.size })
-            val listStates = List(tabLabels.size) { rememberLazyListState() }
-            val scrollBehaviors = List(tabLabels.size) { MiuixScrollBehavior() }
-            val appearanceListState = rememberLazyListState()
-            val appearanceScrollBehavior = MiuixScrollBehavior()
-            val pageSwitchAnimationSpec = remember {
-                spring<Float>(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = 260f,
+            // MiuixTheme installs a rubber band that lets any list travel a third of the
+            // screen. Nothing on this page scrolls past its own end, so every scrollable here
+            // gets the tight stretch instead: the page still reacts to a hard pull, it just no
+            // longer slides away. Must sit inside MiuixTheme, which provides the default factory.
+            NoRubberBandOverscroll {
+                val pageTitles = listOf("XHeart", "同步与归档", "历史详情", "模块设置")
+                val tabLabels = listOf("概览", "同步", "历史", "设置")
+                val tabIcons = listOf(
+                    Icons.Rounded.Favorite,
+                    Icons.Rounded.Sync,
+                    Icons.Rounded.History,
+                    Icons.Rounded.Settings,
                 )
-            }
-            val subPageEasing = remember { CubicBezierEasing(0.18f, 0.92f, 0.22f, 1.0f) }
-            var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-            var scrollJob by remember { mutableStateOf<Job?>(null) }
-
-            LaunchedEffect(pagerState) {
-                snapshotFlow {
-                    Triple(pagerState.currentPage, pagerState.settledPage, pagerState.isScrollInProgress)
-                }.collect { (current, settled, scrolling) ->
-                    if (scrollJob == null) {
-                        selectedTab = if (scrolling) current else settled
-                    }
+                val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabLabels.size })
+                val listStates = List(tabLabels.size) { rememberLazyListState() }
+                val scrollBehaviors = List(tabLabels.size) { MiuixScrollBehavior() }
+                val appearanceListState = rememberLazyListState()
+                val appearanceScrollBehavior = MiuixScrollBehavior()
+                val pageSwitchAnimationSpec = remember {
+                    spring<Float>(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = 260f,
+                    )
                 }
-            }
+                val subPageEasing = remember { CubicBezierEasing(0.18f, 0.92f, 0.22f, 1.0f) }
+                var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+                var scrollJob by remember { mutableStateOf<Job?>(null) }
 
-            BackHandler(enabled = showAppearance) {
-                showAppearance = false
-            }
-
-            fun navigateToPage(target: Int) {
-                if (target !in tabLabels.indices) return
-                selectedTab = target
-                scrollJob?.cancel()
-                var launched: Job? = null
-                launched = scope.launch {
-                    try {
-                        pagerState.animateScrollToPage(
-                            page = target,
-                            animationSpec = pageSwitchAnimationSpec,
-                        )
-                    } finally {
-                        if (scrollJob === launched) {
-                            scrollJob = null
+                LaunchedEffect(pagerState) {
+                    snapshotFlow {
+                        Triple(pagerState.currentPage, pagerState.settledPage, pagerState.isScrollInProgress)
+                    }.collect { (current, settled, scrolling) ->
+                        if (scrollJob == null) {
+                            selectedTab = if (scrolling) current else settled
                         }
                     }
                 }
-                scrollJob = launched
-            }
 
-            AnimatedContent(
-                targetState = showAppearance,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MiuixTheme.colorScheme.surface),
-                transitionSpec = {
-                    if (targetState) {
-                        (slideInHorizontally(animationSpec = tween(380, easing = subPageEasing)) { it / 3 } +
-                            fadeIn(animationSpec = tween(320, easing = subPageEasing))) togetherWith
-                            (slideOutHorizontally(animationSpec = tween(380, easing = subPageEasing)) { -it / 5 } +
-                                fadeOut(animationSpec = tween(260, easing = subPageEasing)))
-                    } else {
-                        (slideInHorizontally(animationSpec = tween(380, easing = subPageEasing)) { -it / 5 } +
-                            fadeIn(animationSpec = tween(320, easing = subPageEasing))) togetherWith
-                            (slideOutHorizontally(animationSpec = tween(380, easing = subPageEasing)) { it / 3 } +
-                                fadeOut(animationSpec = tween(260, easing = subPageEasing)))
-                    }
-                },
-                label = "rootNavigation",
-            ) { onAppearancePage ->
-                if (onAppearancePage) {
-                    val backdrop = rememberBlurBackdrop(snapshot.blurEnabled)
-                    val surfaceColor = MiuixTheme.colorScheme.surface
-                    Scaffold(
-                        topBar = {
-                            BlurredBar(backdrop) {
-                                TopAppBar(
-                                    title = "外观与主题",
-                                    color = if (backdrop != null) Color.Transparent else surfaceColor,
-                                    scrollBehavior = appearanceScrollBehavior,
-                                    navigationIcon = {
-                                        IconButton(onClick = { showAppearance = false }) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                                contentDescription = "返回设置",
-                                                tint = MiuixTheme.colorScheme.onSurface,
-                                            )
-                                        }
-                                    },
-                                )
+                BackHandler(enabled = showAppearance) {
+                    showAppearance = false
+                }
+
+                fun navigateToPage(target: Int) {
+                    if (target !in tabLabels.indices) return
+                    selectedTab = target
+                    scrollJob?.cancel()
+                    var launched: Job? = null
+                    launched = scope.launch {
+                        try {
+                            pagerState.animateScrollToPage(
+                                page = target,
+                                animationSpec = pageSwitchAnimationSpec,
+                            )
+                        } finally {
+                            if (scrollJob === launched) {
+                                scrollJob = null
                             }
-                        },
-                    ) { innerPadding ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
-                        ) {
-                            LazyColumn(
-                                state = appearanceListState,
+                        }
+                    }
+                    scrollJob = launched
+                }
+
+                AnimatedContent(
+                    targetState = showAppearance,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MiuixTheme.colorScheme.surface),
+                    transitionSpec = {
+                        if (targetState) {
+                            (slideInHorizontally(animationSpec = tween(380, easing = subPageEasing)) { it / 3 } +
+                                fadeIn(animationSpec = tween(320, easing = subPageEasing))) togetherWith
+                                (slideOutHorizontally(animationSpec = tween(380, easing = subPageEasing)) { -it / 5 } +
+                                    fadeOut(animationSpec = tween(260, easing = subPageEasing)))
+                        } else {
+                            (slideInHorizontally(animationSpec = tween(380, easing = subPageEasing)) { -it / 5 } +
+                                fadeIn(animationSpec = tween(320, easing = subPageEasing))) togetherWith
+                                (slideOutHorizontally(animationSpec = tween(380, easing = subPageEasing)) { it / 3 } +
+                                    fadeOut(animationSpec = tween(260, easing = subPageEasing)))
+                        }
+                    },
+                    label = "rootNavigation",
+                ) { onAppearancePage ->
+                    if (onAppearancePage) {
+                        val backdrop = rememberBlurBackdrop(snapshot.blurEnabled)
+                        val surfaceColor = MiuixTheme.colorScheme.surface
+                        Scaffold(
+                            topBar = {
+                                BlurredBar(backdrop) {
+                                    // Same reason as the main bar: a large title spends a row on
+                                    // nothing but the back arrow.
+                                    SmallTopAppBar(
+                                        title = "外观与主题",
+                                        color = if (backdrop != null) Color.Transparent else surfaceColor,
+                                        scrollBehavior = appearanceScrollBehavior,
+                                        navigationIcon = {
+                                            IconButton(onClick = { showAppearance = false }) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                                    contentDescription = "返回设置",
+                                                    tint = MiuixTheme.colorScheme.onSurface,
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
+                            },
+                        ) { innerPadding ->
+                            Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(surfaceColor)
-                                    .imePadding()
-                                    .nestedScroll(appearanceScrollBehavior.nestedScrollConnection)
-                                    .padding(horizontal = 12.dp),
-                                contentPadding = PaddingValues(
-                                    top = innerPadding.calculateTopPadding() + 8.dp,
-                                    bottom = innerPadding.calculateBottomPadding() + 28.dp,
-                                ),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
                             ) {
-                                AppearanceScreen(
-                                    colorMode = snapshot.colorMode,
-                                    isDark = darkTheme,
-                                    blurEnabled = snapshot.blurEnabled,
-                                    floatingBar = snapshot.floatingBar,
-                                    liquidGlass = snapshot.liquidGlass,
-                                    uiScale = snapshot.uiScale,
-                                    onSelectColorMode = { mode ->
-                                        persistPref { putInt(Config.K_COLOR_MODE, mode) }
-                                    },
-                                    onToggleBlur = { enabled ->
-                                        persistPref { putBoolean(Config.K_BLUR_ENABLED, enabled) }
-                                    },
-                                    onToggleFloatingBar = { enabled ->
-                                        persistPref { putBoolean(Config.K_FLOATING_BAR, enabled) }
-                                    },
-                                    onToggleLiquidGlass = { enabled ->
-                                        persistPref { putBoolean(Config.K_LIQUID_GLASS, enabled) }
-                                    },
-                                    onChangeUiScale = { scale ->
-                                        persistPref { putFloat(Config.K_UI_SCALE, scale) }
-                                    },
-                                )
+                                LazyColumn(
+                                    state = appearanceListState,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(surfaceColor)
+                                        .imePadding()
+                                        .nestedScroll(appearanceScrollBehavior.nestedScrollConnection)
+                                        .padding(horizontal = 12.dp),
+                                    contentPadding = PaddingValues(
+                                        top = innerPadding.calculateTopPadding() + 8.dp,
+                                        bottom = innerPadding.calculateBottomPadding() + 28.dp,
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    AppearanceScreen(
+                                        colorMode = snapshot.colorMode,
+                                        isDark = darkTheme,
+                                        blurEnabled = snapshot.blurEnabled,
+                                        floatingBar = snapshot.floatingBar,
+                                        liquidGlass = snapshot.liquidGlass,
+                                        uiScale = snapshot.uiScale,
+                                        onSelectColorMode = { mode ->
+                                            persistPref { putInt(Config.K_COLOR_MODE, mode) }
+                                        },
+                                        onToggleBlur = { enabled ->
+                                            persistPref { putBoolean(Config.K_BLUR_ENABLED, enabled) }
+                                        },
+                                        onToggleFloatingBar = { enabled ->
+                                            persistPref { putBoolean(Config.K_FLOATING_BAR, enabled) }
+                                        },
+                                        onToggleLiquidGlass = { enabled ->
+                                            persistPref { putBoolean(Config.K_LIQUID_GLASS, enabled) }
+                                        },
+                                        onChangeUiScale = { scale ->
+                                            persistPref { putFloat(Config.K_UI_SCALE, scale) }
+                                        },
+                                    )
+                                }
                             }
                         }
-                    }
-                } else {
-                    val surfaceColor = MiuixTheme.colorScheme.surface
-                    val backdrop = rememberBlurBackdrop(snapshot.blurEnabled)
-                    val glassBackdrop = rememberLayerBackdrop {
-                        drawRect(surfaceColor)
-                        drawContent()
-                    }
-                    val blurSupported = Build.VERSION.SDK_INT >= 33
-                    val glassBlurEnabled = snapshot.blurEnabled && blurSupported
-                    val glassEnabled = snapshot.liquidGlass && glassBlurEnabled
-                    val currentPage = selectedTab
-                    val currentScroll = scrollBehaviors[currentPage]
+                    } else {
+                        val surfaceColor = MiuixTheme.colorScheme.surface
+                        val backdrop = rememberBlurBackdrop(snapshot.blurEnabled)
+                        val glassBackdrop = rememberLayerBackdrop {
+                            drawRect(surfaceColor)
+                            drawContent()
+                        }
+                        val blurSupported = Build.VERSION.SDK_INT >= 33
+                        val glassBlurEnabled = snapshot.blurEnabled && blurSupported
+                        val glassEnabled = snapshot.liquidGlass && glassBlurEnabled
+                        val currentPage = selectedTab
+                        val currentScroll = scrollBehaviors[currentPage]
 
-                    Scaffold(
-                        topBar = {
-                            BlurredBar(backdrop) {
-                                // A large title bar reserves a whole collapsed row for its action
-                                // icons; with the refresh button gone that row held nothing, so the
-                                // compact bar gives the height back to the list.
-                                SmallTopAppBar(
-                                    title = pageTitles[currentPage],
-                                    color = if (backdrop != null) Color.Transparent else surfaceColor,
-                                    scrollBehavior = currentScroll,
-                                )
-                            }
-                        },
-                        bottomBar = {
-                            if (snapshot.floatingBar) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .navigationBarsPadding()
-                                        .padding(horizontal = 24.dp, vertical = 12.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (!blurSupported) {
-                                        PlainFloatingBar(
-                                            pagerState = pagerState,
-                                            labels = tabLabels,
-                                            icons = tabIcons,
-                                            onSelect = ::navigateToPage,
-                                        )
-                                    } else {
-                                        FloatingBottomBar(
-                                            modifier = Modifier
-                                                .widthIn(max = 460.dp)
-                                                .fillMaxWidth(),
-                                            selectedIndex = { selectedTab },
-                                            onSelected = ::navigateToPage,
-                                            backdrop = glassBackdrop,
-                                            tabsCount = tabLabels.size,
-                                            isBlurEnabled = glassBlurEnabled,
-                                            isGlassEnabled = glassEnabled,
-                                        ) {
-                                            tabIcons.forEachIndexed { index, navIcon ->
-                                                FloatingBottomBarItem(
-                                                    onClick = { navigateToPage(index) },
-                                                    modifier = Modifier.semantics {
-                                                        selected = currentPage == index
-                                                    },
-                                                ) {
-                                                    val tint = if (!glassBlurEnabled && currentPage == index) {
-                                                        MiuixTheme.colorScheme.primary
-                                                    } else {
-                                                        MiuixTheme.colorScheme.onSurface
+                        Scaffold(
+                            topBar = {
+                                BlurredBar(backdrop) {
+                                    // A large title bar reserves a whole collapsed row for its action
+                                    // icons; with the refresh button gone that row held nothing, so the
+                                    // compact bar gives the height back to the list.
+                                    SmallTopAppBar(
+                                        title = pageTitles[currentPage],
+                                        color = if (backdrop != null) Color.Transparent else surfaceColor,
+                                        scrollBehavior = currentScroll,
+                                    )
+                                }
+                            },
+                            bottomBar = {
+                                if (snapshot.floatingBar) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .navigationBarsPadding()
+                                            .padding(horizontal = 24.dp, vertical = 12.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (!blurSupported) {
+                                            PlainFloatingBar(
+                                                pagerState = pagerState,
+                                                labels = tabLabels,
+                                                icons = tabIcons,
+                                                onSelect = ::navigateToPage,
+                                            )
+                                        } else {
+                                            FloatingBottomBar(
+                                                modifier = Modifier
+                                                    .widthIn(max = 460.dp)
+                                                    .fillMaxWidth(),
+                                                selectedIndex = { selectedTab },
+                                                onSelected = ::navigateToPage,
+                                                backdrop = glassBackdrop,
+                                                tabsCount = tabLabels.size,
+                                                isBlurEnabled = glassBlurEnabled,
+                                                isGlassEnabled = glassEnabled,
+                                            ) {
+                                                tabIcons.forEachIndexed { index, navIcon ->
+                                                    FloatingBottomBarItem(
+                                                        onClick = { navigateToPage(index) },
+                                                        modifier = Modifier.semantics {
+                                                            selected = currentPage == index
+                                                        },
+                                                    ) {
+                                                        val tint = if (!glassBlurEnabled && currentPage == index) {
+                                                            MiuixTheme.colorScheme.primary
+                                                        } else {
+                                                            MiuixTheme.colorScheme.onSurface
+                                                        }
+                                                        Icon(navIcon, contentDescription = tabLabels[index], tint = tint)
+                                                        Text(
+                                                            text = tabLabels[index],
+                                                            fontSize = 11.sp,
+                                                            lineHeight = 14.sp,
+                                                            color = tint,
+                                                            maxLines = 1,
+                                                        )
                                                     }
-                                                    Icon(navIcon, contentDescription = tabLabels[index], tint = tint)
-                                                    Text(
-                                                        text = tabLabels[index],
-                                                        fontSize = 11.sp,
-                                                        lineHeight = 14.sp,
-                                                        color = tint,
-                                                        maxLines = 1,
-                                                    )
                                                 }
                                             }
                                         }
                                     }
-                                }
-                            } else {
-                                BlurredBar(backdrop) {
-                                    NavigationBar(
-                                        color = if (backdrop != null) Color.Transparent else surfaceColor,
-                                    ) {
-                                        tabIcons.forEachIndexed { index, navIcon ->
-                                            NavigationBarItem(
-                                                modifier = Modifier.weight(1f),
-                                                selected = currentPage == index,
-                                                onClick = { navigateToPage(index) },
-                                                icon = navIcon,
-                                                label = tabLabels[index],
-                                            )
+                                } else {
+                                    BlurredBar(backdrop) {
+                                        NavigationBar(
+                                            color = if (backdrop != null) Color.Transparent else surfaceColor,
+                                        ) {
+                                            tabIcons.forEachIndexed { index, navIcon ->
+                                                NavigationBarItem(
+                                                    modifier = Modifier.weight(1f),
+                                                    selected = currentPage == index,
+                                                    onClick = { navigateToPage(index) },
+                                                    icon = navIcon,
+                                                    label = tabLabels[index],
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                            }
-                        },
-                    ) { innerPadding ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
-                                .then(
-                                    if (snapshot.floatingBar && blurSupported) {
-                                        Modifier.layerBackdrop(glassBackdrop)
-                                    } else {
-                                        Modifier
-                                    },
-                                ),
-                        ) {
-                            HorizontalPager(
-                                state = pagerState,
-                                beyondViewportPageCount = tabLabels.size - 1,
-                                flingBehavior = PagerDefaults.flingBehavior(
-                                    state = pagerState,
-                                    snapAnimationSpec = pageSwitchAnimationSpec,
-                                ),
+                            },
+                        ) { innerPadding ->
+                            Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(surfaceColor),
-                            ) { page ->
-                                LazyColumn(
-                                    state = listStates[page],
+                                    .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
+                                    .then(
+                                        if (snapshot.floatingBar && blurSupported) {
+                                            Modifier.layerBackdrop(glassBackdrop)
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                            ) {
+                                HorizontalPager(
+                                    state = pagerState,
+                                    beyondViewportPageCount = tabLabels.size - 1,
+                                    flingBehavior = PagerDefaults.flingBehavior(
+                                        state = pagerState,
+                                        snapAnimationSpec = pageSwitchAnimationSpec,
+                                    ),
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .imePadding()
-                                        .nestedScroll(scrollBehaviors[page].nestedScrollConnection)
-                                        .padding(horizontal = 12.dp),
-                                    contentPadding = PaddingValues(
-                                        top = innerPadding.calculateTopPadding() + 8.dp,
-                                        bottom = innerPadding.calculateBottomPadding() + 24.dp,
-                                    ),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    when (page) {
-                                        0 -> OverviewTab(
-                                            snapshot = snapshot,
-                                            isDark = darkTheme,
-                                            isMonet = colorMode >= 3,
-                                            onGoSyncTab = { navigateToPage(1) },
-                                            onGoSettingsTab = { navigateToPage(3) },
-                                            onSyncNow = { runSync(force = false) },
-                                            onLaunchX = {
-                                                val launch = context.packageManager
-                                                    .getLaunchIntentForPackage(Config.TARGET_PKG)
-                                                if (launch != null) {
-                                                    context.startActivity(launch)
-                                                } else {
-                                                    Toast.makeText(context, "未检测到 X 客户端", Toast.LENGTH_SHORT).show()
-                                                }
-                                            },
-                                        )
+                                        .background(surfaceColor),
+                                ) { page ->
+                                    LazyColumn(
+                                        state = listStates[page],
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .imePadding()
+                                            .nestedScroll(scrollBehaviors[page].nestedScrollConnection)
+                                            .padding(horizontal = 12.dp),
+                                        contentPadding = PaddingValues(
+                                            top = innerPadding.calculateTopPadding() + 8.dp,
+                                            bottom = innerPadding.calculateBottomPadding() + 24.dp,
+                                        ),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        when (page) {
+                                            0 -> OverviewTab(
+                                                snapshot = snapshot,
+                                                isDark = darkTheme,
+                                                isMonet = colorMode >= 3,
+                                                onGoSyncTab = { navigateToPage(1) },
+                                                onGoSettingsTab = { navigateToPage(3) },
+                                                onSyncNow = { runSync(force = false) },
+                                                onLaunchX = {
+                                                    val launch = context.packageManager
+                                                        .getLaunchIntentForPackage(Config.TARGET_PKG)
+                                                    if (launch != null) {
+                                                        context.startActivity(launch)
+                                                    } else {
+                                                        Toast.makeText(context, "未检测到 X 客户端", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                },
+                                            )
 
-                                        1 -> SyncTab(
-                                            snapshot = snapshot,
-                                            serverUrl = serverInput,
-                                            syncToken = tokenInput,
-                                            syncing = syncing,
-                                            onServerUrlChange = { serverInput = it },
-                                            onSyncTokenChange = { tokenInput = it },
-                                            onTestConnection = { testConnection() },
-                                            onSaveConfig = { saveServerAndToken(showToast = true) },
-                                            onRefreshProfiles = { refreshProfiles() },
-                                            onSaveAndSync = { runSync(force = true) },
-                                            onToggleProfileFilter = { profileId, checked ->
-                                                val curSet = if (snapshot.profileFilterCustom) {
-                                                    snapshot.selectedProfileIds
-                                                } else {
-                                                    snapshot.profiles.map { it.id }.toSet()
-                                                }
-                                                val nextSet = if (checked) curSet + profileId else curSet - profileId
-                                                persistPref {
-                                                    putBoolean(Config.K_PROFILE_FILTER_CUSTOM, true)
-                                                    putString(
-                                                        Config.K_SELECTED_PROFILE_IDS,
-                                                        Config.formatProfileIdCsv(nextSet),
+                                            1 -> SyncTab(
+                                                snapshot = snapshot,
+                                                serverUrl = serverInput,
+                                                syncToken = tokenInput,
+                                                syncing = syncing,
+                                                onServerUrlChange = { serverInput = it },
+                                                onSyncTokenChange = { tokenInput = it },
+                                                onTestConnection = { testConnection() },
+                                                onSaveConfig = { saveServerAndToken(showToast = true) },
+                                                onRefreshProfiles = { refreshProfiles() },
+                                                onSaveAndSync = { runSync(force = true) },
+                                                onToggleProfileFilter = { profileId, checked ->
+                                                    val curSet = if (snapshot.profileFilterCustom) {
+                                                        snapshot.selectedProfileIds
+                                                    } else {
+                                                        snapshot.profiles.map { it.id }.toSet()
+                                                    }
+                                                    val nextSet = if (checked) curSet + profileId else curSet - profileId
+                                                    persistPref {
+                                                        putBoolean(Config.K_PROFILE_FILTER_CUSTOM, true)
+                                                        putString(
+                                                            Config.K_SELECTED_PROFILE_IDS,
+                                                            Config.formatProfileIdCsv(nextSet),
+                                                        )
+                                                        putString(Config.K_ETAG, "")
+                                                    }
+                                                },
+                                            )
+
+                                            2 -> HistoryTab(
+                                                entries = snapshot.history,
+                                                onOpenTweet = { tweetId ->
+                                                    val url = "https://x.com/i/status/$tweetId"
+                                                    runCatching {
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                                    }.onFailure {
+                                                        Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                },
+                                            )
+
+                                            else -> SettingsTab(
+                                                snapshot = snapshot,
+                                                onClearHistory = {
+                                                    HistoryStore.clear(context)
+                                                    reloadSnapshot()
+                                                    Toast.makeText(context, "已清空历史记录", Toast.LENGTH_SHORT).show()
+                                                },
+                                                onSelectHistoryMax = { limit ->
+                                                    persistPref { putInt(Config.K_HISTORY_MAX, limit) }
+                                                },
+                                                onToggleEnabled = { value ->
+                                                    persistPref { putBoolean(Config.K_ENABLED, value) }
+                                                },
+                                                onToggleGuardUnfavorite = { value ->
+                                                    persistPref { putBoolean(Config.K_GUARD_UNFAVORITE, value) }
+                                                },
+                                                onTogglePushLikes = { value ->
+                                                    persistPref { putBoolean(Config.K_PUSH_LIKES, value) }
+                                                },
+                                                onToggleShowToast = { value ->
+                                                    persistPref { putBoolean(Config.K_SHOW_TOAST, value) }
+                                                },
+                                                onSelectInterval = { minutes ->
+                                                    persistPref { putInt(Config.K_SYNC_INTERVAL_MIN, minutes) }
+                                                },
+                                                onOpenAppearance = { showAppearance = true },
+                                                onOpenXAppDetails = {
+                                                    val intent = Intent(
+                                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                        Uri.parse("package:${Config.TARGET_PKG}"),
                                                     )
-                                                    putString(Config.K_ETAG, "")
-                                                }
-                                            },
-                                        )
-
-                                        2 -> HistoryTab(
-                                            entries = snapshot.history,
-                                            onOpenTweet = { tweetId ->
-                                                val url = "https://x.com/i/status/$tweetId"
-                                                runCatching {
-                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                                }.onFailure {
-                                                    Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
-                                                }
-                                            },
-                                        )
-
-                                        else -> SettingsTab(
-                                            snapshot = snapshot,
-                                            onClearHistory = {
-                                                HistoryStore.clear(context)
-                                                reloadSnapshot()
-                                                Toast.makeText(context, "已清空历史记录", Toast.LENGTH_SHORT).show()
-                                            },
-                                            onSelectHistoryMax = { limit ->
-                                                persistPref { putInt(Config.K_HISTORY_MAX, limit) }
-                                            },
-                                            onToggleEnabled = { value ->
-                                                persistPref { putBoolean(Config.K_ENABLED, value) }
-                                            },
-                                            onToggleGuardUnfavorite = { value ->
-                                                persistPref { putBoolean(Config.K_GUARD_UNFAVORITE, value) }
-                                            },
-                                            onTogglePushLikes = { value ->
-                                                persistPref { putBoolean(Config.K_PUSH_LIKES, value) }
-                                            },
-                                            onToggleShowToast = { value ->
-                                                persistPref { putBoolean(Config.K_SHOW_TOAST, value) }
-                                            },
-                                            onSelectInterval = { minutes ->
-                                                persistPref { putInt(Config.K_SYNC_INTERVAL_MIN, minutes) }
-                                            },
-                                            onOpenAppearance = { showAppearance = true },
-                                            onOpenXAppDetails = {
-                                                val intent = Intent(
-                                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                                    Uri.parse("package:${Config.TARGET_PKG}"),
-                                                )
-                                                runCatching { context.startActivity(intent) }.onFailure {
-                                                    Toast.makeText(context, "无法打开系统应用设置", Toast.LENGTH_SHORT).show()
-                                                }
-                                            },
-                                        )
+                                                    runCatching { context.startActivity(intent) }.onFailure {
+                                                        Toast.makeText(context, "无法打开系统应用设置", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
