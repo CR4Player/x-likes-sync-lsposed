@@ -18,24 +18,28 @@ android {
         versionName = "1.5.2"
     }
 
-    // Release signing. CI can supply a keystore through the KEYSTORE_* variables, and local
-    // builds fall back to the checked-in key so `assembleRelease` is never unsigned: an
-    // unsigned APK fails adb install with INSTALL_PARSE_FAILED_NO_CERTIFICATES.
-    val envKsPath = System.getenv("KEYSTORE_PATH")
+    // Release signing. The repository key is the default so `assembleRelease` never produces
+    // an unsigned APK (adb install rejects those with INSTALL_PARSE_FAILED_NO_CERTIFICATES).
+    // CI can override it with KEYSTORE_* variables, but only when *all four* are present:
+    // a partial override would configure a signing config with an empty password, which AGP
+    // accepts silently and which then leaves the APK unsigned.
+    val envKeys = listOf("KEYSTORE_PATH", "KEYSTORE_PASS", "KEY_ALIAS", "KEY_PASS")
+        .associateWith { System.getenv(it)?.takeIf { value -> value.isNotBlank() } }
+    val envKsPath = envKeys["KEYSTORE_PATH"]
+    val useEnvKeystore = envKeys.values.all { it != null } && file(envKsPath!!).isFile
     val repoKs = file("keystore/xlikes.jks")
     val ksFile = when {
-        !envKsPath.isNullOrBlank() && file(envKsPath).isFile -> file(envKsPath)
+        useEnvKeystore -> file(envKsPath!!)
         repoKs.isFile -> repoKs
         else -> null
     }
     if (ksFile != null) {
-        val fromEnv = ksFile != repoKs
         signingConfigs {
             create("release") {
                 storeFile = ksFile
-                storePassword = if (fromEnv) System.getenv("KEYSTORE_PASS") ?: "" else "xlikes-sync-store"
-                keyAlias = if (fromEnv) System.getenv("KEY_ALIAS") ?: "" else "xlikes"
-                keyPassword = if (fromEnv) System.getenv("KEY_PASS") ?: "" else "xlikes-sync-store"
+                storePassword = if (useEnvKeystore) envKeys["KEYSTORE_PASS"] else "xlikes-sync-store"
+                keyAlias = if (useEnvKeystore) envKeys["KEY_ALIAS"] else "xlikes"
+                keyPassword = if (useEnvKeystore) envKeys["KEY_PASS"] else "xlikes-sync-store"
             }
         }
     }

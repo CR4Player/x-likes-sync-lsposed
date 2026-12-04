@@ -17,10 +17,10 @@
 
 ## 签名与发布
 
-发布的 APK 使用仓库内 `keystore/xlikes.jks` 签名（自用签名，口令公开写在 `app/build.gradle.kts`
-的默认分支里）。CI 若配置了 `KEYSTORE_BASE64` / `KEYSTORE_PASS` / `KEY_ALIAS` / `KEY_PASS`
-四个 secret，则以 secret 里的密钥为准；没配置时回退到仓库这份，因此 `assembleRelease`
-产出的包永远是已签名、可直接 `adb install` 的版本。
+发布的 APK 默认使用仓库内 `keystore/xlikes.jks` 签名（自用签名，口令写在 `app/build.gradle.kts`
+的默认分支里）。CI 只有当 `KEYSTORE_BASE64` / `KEYSTORE_PASS` / `KEY_ALIAS` / `KEY_PASS`
+四个 secret **全部**配置时才改用 secret 里的密钥；缺任何一个都回退到仓库这份，避免出现
+「签名配置存在但口令为空、AGP 静默产出未签名包」的情况。
 
 已知限制：仓库里的签名是 v1（JAR signing），不是 v2/v3。本机没有 Android SDK，
 `apksigner` 与 `zipalign` 不可用，而 R8 缩包后包里仍有 `lib/*/libandroidx.graphics.path.so`，
