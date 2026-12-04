@@ -16,8 +16,11 @@ import com.gdlm.xlikessync.SyncProvider;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Properties;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -47,6 +50,16 @@ public final class HookRuntime {
     private final File patchedCacheFile;
     private final Object patchedFileLock = new Object();
     private final AtomicBoolean patchedSaveQueued = new AtomicBoolean(false);
+
+    /**
+     * The module writes gdlm_ids.bin into its own device-protected files dir, which LSPosed
+     * makes readable here, so the hook can restore hearts even when the module process is
+     * dead. The ContentProvider stays the refresh path: it owns syncing and the version
+     * counter, and its file descriptor is authoritative whenever it answers.
+     */
+    private final File idsMirrorFile;
+    private final File settingsCacheFile;
+    private volatile boolean idsFromMirror = false;
 
     private volatile boolean enabled = true;
     private volatile boolean guardUnfavorite = true;
@@ -79,6 +92,14 @@ public final class HookRuntime {
         this.context = context;
         this.bridge = bridge;
         this.patchedCacheFile = new File(context.getCacheDir(), "xlikes_patched.bin");
+        this.settingsCacheFile = new File(context.getCacheDir(), "xlikes_settings.properties");
+        File mirror = null;
+        try {
+            mirror = Config.idsFile(context);
+        } catch (Throwable ignored) {
+            mirror = null;
+        }
+        this.idsMirrorFile = mirror;
     }
 
     public static void start(Application app, Context context, ClassLoader loader) {
@@ -106,6 +127,10 @@ public final class HookRuntime {
                 + "." + bridge.getTargetMethod().getName();
 
         loadPatchedCache();
+        // Prime from the module's own files so the very first GraphQL response of a cold start
+        // is already patched, even if the module process is not running to answer the provider.
+        loadSettingsCache();
+        reloadIdsFromMirror();
         installHook();
 
         bg.scheduleWithFixedDelay(new Runnable() {
@@ -114,6 +139,19 @@ public final class HookRuntime {
                 pollProviderAndReport();
             }
         }, 0L, 30L, TimeUnit.SECONDS);
+
+        // The provider poll above is the authoritative refresh path, but when the module is
+        // force-stopped or frozen it never answers. Re-reading the mirror it leaves on disk is
+        // cheap (one stat + a short read when the size changed), so it gets a tighter cadence
+        // to keep hearts fresh while X stays open.
+        bg.scheduleWithFixedDelay(new Runnable() {
+            @Override
+            public void run() {
+                if (idsFromMirror) {
+                    reloadIdsFromMirror();
+                }
+            }
+        }, 5L, 10L, TimeUnit.SECONDS);
     }
 
     private void loadPatchedCache() {
@@ -151,21 +189,28 @@ public final class HookRuntime {
     }
 
     private void pollProviderAndReport() {
+        Bundle cfg = null;
         try {
-            Bundle cfg = context.getContentResolver().call(
+            cfg = context.getContentResolver().call(
                     SyncProvider.BASE_URI, SyncProvider.METHOD_GET_CONFIG, null, null);
-            if (cfg != null) {
-                enabled = cfg.getBoolean(Config.K_ENABLED, true);
-                guardUnfavorite = cfg.getBoolean(Config.K_GUARD_UNFAVORITE, true);
-                pushLikes = cfg.getBoolean(Config.K_PUSH_LIKES, true);
-                showToast = cfg.getBoolean(Config.K_SHOW_TOAST, true);
-                long remoteVer = cfg.getLong(Config.K_IDS_VERSION, 0L);
-                if (remoteVer != loadedIdsVersion) {
-                    reloadIdsFromProvider(remoteVer);
-                }
-            }
         } catch (Throwable t) {
             lastError = "provider config: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+        }
+        if (cfg != null) {
+            enabled = cfg.getBoolean(Config.K_ENABLED, true);
+            guardUnfavorite = cfg.getBoolean(Config.K_GUARD_UNFAVORITE, true);
+            pushLikes = cfg.getBoolean(Config.K_PUSH_LIKES, true);
+            showToast = cfg.getBoolean(Config.K_SHOW_TOAST, true);
+            saveSettingsCache();
+            long remoteVer = cfg.getLong(Config.K_IDS_VERSION, 0L);
+            if (remoteVer != loadedIdsVersion) {
+                reloadIdsFromProvider(remoteVer);
+            }
+        } else {
+            // Provider unreachable: the module may have been force-stopped or frozen. Keep the
+            // last known switches and fall back to the ids file the module already wrote.
+            loadSettingsCache();
+            reloadIdsFromMirror();
         }
         reportStatsNow();
     }
@@ -180,12 +225,99 @@ public final class HookRuntime {
                 long[] next = IdStore.readFromStream(fis);
                 sortedIds = next;
                 loadedIdsVersion = remoteVer;
+                idsFromMirror = false;
                 lastError = "";
                 XposedBridge.log(TAG + ": loaded " + next.length + " IDs (v" + remoteVer + ")");
             }
         } catch (Throwable t) {
             lastError = "load ids.bin: " + t.getClass().getSimpleName() + ": " + t.getMessage();
             XposedBridge.log(TAG + ": " + lastError);
+            reloadIdsFromMirror();
+        }
+    }
+
+    /**
+     * Restore hearts from the module's own ids.bin. Works without the module process, but the
+     * file is only refreshed by a successful NAS sync, so it is a fallback and not the source
+     * of truth: whenever the provider answers again its descriptor wins.
+     */
+    private volatile long mirrorSize = -1L;
+    private volatile long mirrorMtime = -1L;
+
+    private void reloadIdsFromMirror() {
+        File mirror = idsMirrorFile;
+        if (mirror == null || !mirror.isFile()) {
+            return;
+        }
+        long size = mirror.length();
+        long mtime = mirror.lastModified();
+        if (size == mirrorSize && mtime == mirrorMtime) {
+            return;
+        }
+        long[] next;
+        try (FileInputStream fis = new FileInputStream(mirror)) {
+            next = IdStore.readFromStream(fis);
+        } catch (Throwable t) {
+            if (!idsFromMirror) {
+                lastError = "mirror ids.bin: " + t.getClass().getSimpleName() + ": " + t.getMessage();
+                XposedBridge.log(TAG + ": " + lastError);
+            }
+            return;
+        }
+        if (next.length == sortedIds.length && Arrays.equals(next, sortedIds)) {
+            return;
+        }
+        sortedIds = next;
+        idsFromMirror = true;
+        mirrorSize = size;
+        mirrorMtime = mtime;
+        XposedBridge.log(TAG + ": loaded " + next.length + " IDs from module storage");
+    }
+
+    private void loadSettingsCache() {
+        if (!settingsCacheFile.isFile()) {
+            return;
+        }
+        Properties props = new Properties();
+        try (FileInputStream fis = new FileInputStream(settingsCacheFile)) {
+            props.load(fis);
+        } catch (Throwable ignored) {
+            return;
+        }
+        enabled = readCacheBool(props, Config.K_ENABLED, enabled);
+        guardUnfavorite = readCacheBool(props, Config.K_GUARD_UNFAVORITE, guardUnfavorite);
+        pushLikes = readCacheBool(props, Config.K_PUSH_LIKES, pushLikes);
+        showToast = readCacheBool(props, Config.K_SHOW_TOAST, showToast);
+    }
+
+    private static boolean readCacheBool(Properties props, String key, boolean fallback) {
+        String raw = props.getProperty(key);
+        if (raw == null) {
+            return fallback;
+        }
+        return "true".equalsIgnoreCase(raw.trim()) || "1".equals(raw.trim());
+    }
+
+    private void saveSettingsCache() {
+        Properties props = new Properties();
+        props.setProperty(Config.K_ENABLED, Boolean.toString(enabled));
+        props.setProperty(Config.K_GUARD_UNFAVORITE, Boolean.toString(guardUnfavorite));
+        props.setProperty(Config.K_PUSH_LIKES, Boolean.toString(pushLikes));
+        props.setProperty(Config.K_SHOW_TOAST, Boolean.toString(showToast));
+        File tmp = new File(settingsCacheFile.getAbsolutePath() + ".tmp");
+        try (FileOutputStream fos = new FileOutputStream(tmp)) {
+            props.store(fos, "cached by XLikesSync hook");
+            fos.flush();
+        } catch (Throwable ignored) {
+            return;
+        }
+        // renameTo does not replace on every device, so drop the stale copy first; losing one
+        // write only costs a poll cycle, and the provider repopulates it 30s later.
+        if (!tmp.renameTo(settingsCacheFile)) {
+            settingsCacheFile.delete();
+            if (!tmp.renameTo(settingsCacheFile)) {
+                tmp.delete();
+            }
         }
     }
 

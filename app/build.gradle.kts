@@ -14,8 +14,8 @@ android {
         applicationId = "com.gdlm.xlikessync"
         minSdk = 32
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.4.2"
+        versionCode = 13
+        versionName = "1.5.0"
     }
 
     val ksPath = System.getenv("KEYSTORE_PATH")

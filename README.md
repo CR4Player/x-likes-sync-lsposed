@@ -7,12 +7,23 @@
 - **新点赞实时回传 NAS**：捕获原生 `FavoriteMutation`（支持 Apollo stringified `variables` JSON）后写入本地归档并异步 `POST /api/archive/twitter-ids`，离线时自动排队补传。
 - **Miuix 0.9.3 UI**：基于 Jetpack Compose + HyperOS Miuix 设计语言，提供「概览 / 同步 / 设置」三页悬浮底栏，支持 AMOLED 纯黑与动态莫奈取色。
 - **Android 17 包可见性适配**：通过 `SyncProvider` + `BridgeVisibility` (`DeviceProtectedStorage`) 解决 Android 11+ / Android 17 `targetSdk 36` 下模块配置与 28,000+ 归档 ID 高效共享。
+- **模块进程死了也能补亮**：hook 直接读取模块写在 `DeviceProtectedStorage` 里的 `gdlm_ids.bin` 与一份开关缓存，`SyncProvider` 只作为刷新通道；ACK 与开机/覆盖安装后自动重新授权 URI，因此不再需要让模块进程常驻后台。
 
 ## 模块共存说明
 
 - `Re:X`：主要修改客户端本地 UI View 与布局，不改网络响应。
 - `XBlocker`：拦截 `OkHttp3 / GraphQL` 并移除匹配过滤规则的条目。
 - `x-likes-sync-lsposed`：仅将命中本地归档的推文 `favorited` 修正为 `true` 并按需拦截 `UnfavoriteMutation`，可安全与 `Re:X`、`XBlocker` 同时启用。
+
+## 后台与存活
+
+X 的进程一启动，hook 就会接管，此时不依赖模块进程：
+
+1. **冷启动即生效**：`HookRuntime.init()` 在安装 hook 之前先读 `DeviceProtectedStorage` 里的 `gdlm_ids.bin` 和 `xlikes_settings.properties`，所以第一个 GraphQL 响应就能被正确补亮。
+2. **30 秒 provider 轮询**：`SyncProvider` 仍负责触发 NAS 同步、写回 `gdlm_ids.bin` 并递增版本号；它答不上来（模块被冻结或 force-stop）时，hook 退回到文件镜像并保持最后一次已知开关。
+3. **10 秒镜像兜底**：provider 不可达期间，hook 用 `stat` + 内容比对判断 `gdlm_ids.bin` 是否变化，变化才重读，开销可以忽略。
+4. **不需要 root**：整条链路只读模块自己的 `DeviceProtectedStorage`，没有 daemon、没有 `su`、没有常驻 service。HyperOS 把模块进程杀掉不会影响补亮，只会推迟下一次 NAS 同步，直到模块进程重新被拉起（打开设置页或 X 触发 provider 时）。
+5. **别 force-stop 模块**：force-stop 会把 ContentProvider 一起停掉，NAS 同步随之停摆，直到下次打开设置页。想让同步长期不被打断，用系统的「锁定后台 / 自启动」即可，不需要 root。
 
 ## 构建与测试
 
