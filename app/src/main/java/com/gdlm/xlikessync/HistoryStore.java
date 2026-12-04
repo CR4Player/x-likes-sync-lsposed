@@ -68,12 +68,41 @@ public final class HistoryStore {
             List<Entry> cur = loadFromFile(target);
             int limit = maxRecords(ctx);
             List<Entry> next = new ArrayList<Entry>(Math.min(limit, cur.size() + 1));
-            next.add(item);
+            Entry row = folded(cur, item);
+            next.add(row);
             for (int i = 0; i < cur.size() && next.size() < limit; i++) {
-                next.add(cur.get(i));
+                Entry old = cur.get(i);
+                if (sameRow(old, item)) {
+                    continue;
+                }
+                next.add(old);
             }
             writeToFile(target, next);
         }
+    }
+
+    /**
+     * One row per post and kind of event.
+     *
+     * The same heart gets rewritten again and again - X forgets the flag, a second device opens the
+     * same timeline, a cached timeline is replayed - and a list where one post appears five times is
+     * a list nobody reads. Folding the repeats keeps the total in {@code count}, so the row still
+     * says how often it happened.
+     */
+    private static Entry folded(List<Entry> cur, Entry item) {
+        int total = item.count;
+        for (Entry old : cur) {
+            if (sameRow(old, item)) {
+                total += old.count;
+            }
+        }
+        return new Entry(item.ts, item.type, item.tweetId, total, item.accountId, item.detail);
+    }
+
+    private static boolean sameRow(Entry a, Entry b) {
+        return a.tweetId != null && !a.tweetId.isEmpty()
+                && a.tweetId.equals(b.tweetId)
+                && a.type.equals(b.type);
     }
 
     public static List<Entry> loadAll(Context ctx) {

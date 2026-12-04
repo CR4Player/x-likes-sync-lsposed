@@ -166,10 +166,10 @@ private fun HistoryRow(
             add("@${meta.author}")
         }
         if (tweetTime != null) {
-            add("原推 $tweetTime")
+            add("记录 ${formatStamp(entry.ts)}")
         }
         if (entry.count > 1) {
-            add("共 ${entry.count} 条")
+            add("共 ${entry.count} 次")
         }
         if (showAccountId && entry.accountId.isNotEmpty()) {
             add("UID ${entry.accountId}")
@@ -229,12 +229,23 @@ private fun HistoryRow(
                     )
                 }
             }
+            // The row is one post, so the post's own time leads; the moment the module acted on it
+            // follows underneath, quieter, and only when the body was captured - otherwise there is
+            // nothing to tell the two apart and the row just carries the record time.
             Text(
-                text = formatStamp(entry.ts),
+                text = tweetTime ?: formatStamp(entry.ts),
                 fontSize = 12.sp,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier.padding(top = if (showTypeBadge) 4.dp else 0.dp),
             )
+            if (tweetTime != null) {
+                Text(
+                    text = formatStamp(entry.ts),
+                    fontSize = 11.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.65f),
+                    modifier = Modifier.padding(top = 1.dp),
+                )
+            }
         }
     }
 }
