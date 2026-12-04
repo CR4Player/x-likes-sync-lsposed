@@ -1,6 +1,7 @@
 package com.gdlm.xlikessync.hook;
 
 import com.gdlm.xlikessync.IdStore;
+import com.gdlm.xlikessync.TweetMeta;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -33,6 +34,11 @@ public final class GraphQlLikePatcher {
 
     public interface IdLookup {
         boolean contains(long id);
+    }
+
+    /** Receives the tweet bodies seen while walking a response, so they can be remembered. */
+    public interface MetaSink {
+        void onTweet(long id, TweetMeta meta);
     }
 
     private GraphQlLikePatcher() {
@@ -160,19 +166,30 @@ public final class GraphQlLikePatcher {
      * or null if no changes are needed.
      */
     public static String patchResponseJson(String json, IdLookup lookup, Set<Long> newlyPatchedOut) {
+        return patchResponseJson(json, lookup, newlyPatchedOut, null);
+    }
+
+    /**
+     * Same as {@link #patchResponseJson(String, IdLookup, Set)} but also reports every tweet body it
+     * walks past to [metaSink]. The walk already visits each node, so remembering the bodies costs
+     * nothing beyond the field reads.
+     */
+    public static String patchResponseJson(
+            String json, IdLookup lookup, Set<Long> newlyPatchedOut, MetaSink metaSink) {
         if (json == null || lookup == null || !json.contains("\"favorited\"")) {
             return null;
         }
         try {
             JSONObject root = new JSONObject(json);
-            boolean modified = walkObject(root, lookup, newlyPatchedOut, 0);
+            boolean modified = walkObject(root, lookup, newlyPatchedOut, metaSink, 0);
             return modified ? root.toString() : null;
         } catch (Throwable ignored) {
             return null;
         }
     }
 
-    private static boolean walkObject(JSONObject obj, IdLookup lookup, Set<Long> newlyPatchedOut, int depth) {
+    private static boolean walkObject(
+            JSONObject obj, IdLookup lookup, Set<Long> newlyPatchedOut, MetaSink metaSink, int depth) {
         if (obj == null || depth > MAX_DEPTH) {
             return false;
         }
@@ -181,6 +198,12 @@ public final class GraphQlLikePatcher {
         long ownId = IdStore.parsePositiveLong(optStringStrict(obj, "rest_id"));
         if (ownId <= 0) {
             ownId = IdStore.parsePositiveLong(optStringStrict(obj, "id_str"));
+        }
+        if (metaSink != null && ownId > 0) {
+            TweetMeta meta = readMeta(obj);
+            if (meta != null) {
+                metaSink.onTweet(ownId, meta);
+            }
         }
         if (ownId > 0 && lookup.contains(ownId)) {
             JSONObject perspective = obj.optJSONObject("perspective");
@@ -210,11 +233,11 @@ public final class GraphQlLikePatcher {
             String k = keys.next();
             Object child = obj.opt(k);
             if (child instanceof JSONObject) {
-                if (walkObject((JSONObject) child, lookup, newlyPatchedOut, depth + 1)) {
+                if (walkObject((JSONObject) child, lookup, newlyPatchedOut, metaSink, depth + 1)) {
                     modified = true;
                 }
             } else if (child instanceof JSONArray) {
-                if (walkArray((JSONArray) child, lookup, newlyPatchedOut, depth + 1)) {
+                if (walkArray((JSONArray) child, lookup, newlyPatchedOut, metaSink, depth + 1)) {
                     modified = true;
                 }
             }
@@ -222,7 +245,8 @@ public final class GraphQlLikePatcher {
         return modified;
     }
 
-    private static boolean walkArray(JSONArray arr, IdLookup lookup, Set<Long> newlyPatchedOut, int depth) {
+    private static boolean walkArray(
+            JSONArray arr, IdLookup lookup, Set<Long> newlyPatchedOut, MetaSink metaSink, int depth) {
         if (arr == null || depth > MAX_DEPTH) {
             return false;
         }
@@ -230,11 +254,11 @@ public final class GraphQlLikePatcher {
         for (int i = 0; i < arr.length(); i++) {
             Object elem = arr.opt(i);
             if (elem instanceof JSONObject) {
-                if (walkObject((JSONObject) elem, lookup, newlyPatchedOut, depth + 1)) {
+                if (walkObject((JSONObject) elem, lookup, newlyPatchedOut, metaSink, depth + 1)) {
                     modified = true;
                 }
             } else if (elem instanceof JSONArray) {
-                if (walkArray((JSONArray) elem, lookup, newlyPatchedOut, depth + 1)) {
+                if (walkArray((JSONArray) elem, lookup, newlyPatchedOut, metaSink, depth + 1)) {
                     modified = true;
                 }
             }
@@ -255,6 +279,96 @@ public final class GraphQlLikePatcher {
             }
         }
         return false;
+    }
+
+    /**
+     * Pulls the displayable parts out of one tweet object.
+     *
+     * Returns null when the node is not a tweet body (user results and cursors also carry rest_id),
+     * which is what keeps unrelated objects out of the cache.
+     */
+    private static TweetMeta readMeta(JSONObject obj) {
+        JSONObject legacy = obj.optJSONObject("legacy");
+        if (legacy == null) {
+            return null;
+        }
+        String text = "";
+        JSONObject note = obj.optJSONObject("note_tweet");
+        if (note != null) {
+            JSONObject noteResults = note.optJSONObject("note_tweet_results");
+            JSONObject noteResult = noteResults != null ? noteResults.optJSONObject("result") : null;
+            if (noteResult != null) {
+                text = TweetMeta.cleanText(noteResult.optString("text", ""));
+            }
+        }
+        if (text.isEmpty()) {
+            text = TweetMeta.cleanText(legacy.optString("full_text", ""));
+        }
+        if (text.isEmpty()) {
+            text = TweetMeta.cleanText(legacy.optString("text", ""));
+        }
+        String author = readAuthor(obj);
+        long created = TweetMeta.parseCreatedAt(legacy.optString("created_at", ""));
+        String media = readMediaKind(legacy);
+        if (text.isEmpty() && author.isEmpty() && created <= 0L && media.isEmpty()) {
+            return null;
+        }
+        return new TweetMeta(text, author, created, media);
+    }
+
+    private static String readAuthor(JSONObject obj) {
+        JSONObject core = obj.optJSONObject("core");
+        JSONObject results = core != null ? core.optJSONObject("user_results") : null;
+        JSONObject user = results != null ? results.optJSONObject("result") : null;
+        if (user != null) {
+            JSONObject legacy = user.optJSONObject("legacy");
+            String name = legacy != null ? legacy.optString("screen_name", "") : "";
+            if (name.isEmpty()) {
+                JSONObject inner = user.optJSONObject("core");
+                name = inner != null ? inner.optString("screen_name", "") : "";
+            }
+            if (!name.isEmpty()) {
+                return name;
+            }
+        }
+        JSONObject legacy = obj.optJSONObject("legacy");
+        if (legacy != null) {
+            JSONObject inner = legacy.optJSONObject("user");
+            if (inner != null) {
+                return inner.optString("screen_name", "");
+            }
+        }
+        return "";
+    }
+
+    /**
+     * Only distinguishes "there is a picture" from "there is a video" - the player gallery is not
+     * something the history row tries to reproduce, it only has to say what kind of post this was.
+     */
+    private static String readMediaKind(JSONObject legacy) {
+        JSONObject entities = legacy.optJSONObject("extended_entities");
+        if (entities == null) {
+            entities = legacy.optJSONObject("entities");
+        }
+        if (entities == null) {
+            return TweetMeta.MEDIA_NONE;
+        }
+        JSONArray media = entities.optJSONArray("media");
+        if (media == null || media.length() == 0) {
+            return TweetMeta.MEDIA_NONE;
+        }
+        JSONObject first = media.optJSONObject(0);
+        if (first == null) {
+            return TweetMeta.MEDIA_NONE;
+        }
+        String type = first.optString("type", "");
+        if ("photo".equals(type)) {
+            return TweetMeta.MEDIA_PHOTO;
+        }
+        if ("video".equals(type) || "animated_gif".equals(type)) {
+            return TweetMeta.MEDIA_VIDEO;
+        }
+        return TweetMeta.MEDIA_NONE;
     }
 
     private static String optStringStrict(JSONObject obj, String key) {

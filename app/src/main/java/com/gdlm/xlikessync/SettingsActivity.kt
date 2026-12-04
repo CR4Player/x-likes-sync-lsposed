@@ -154,6 +154,8 @@ data class UiSnapshot(
     val lastPushStatus: String = "",
     val historyMaxRecords: Int = HistoryStore.DEFAULT_MAX_RECORDS,
     val history: List<HistoryStore.Entry> = emptyList(),
+    /** Bodies of the tweets the rows above reference, keyed by tweet id. */
+    val tweetMeta: Map<String, TweetMeta> = emptyMap(),
 ) {
     val lastSyncSummary: String
         get() {
@@ -668,6 +670,7 @@ private fun XLikesSyncApp(initialColorMode: Int) {
 
                                             2 -> HistoryTab(
                                                 entries = snapshot.history,
+                                                meta = snapshot.tweetMeta,
                                                 onOpenTweet = { tweetId ->
                                                     val url = "https://x.com/i/status/$tweetId"
                                                     runCatching {
@@ -682,6 +685,7 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                                                 snapshot = snapshot,
                                                 onClearHistory = {
                                                     HistoryStore.clear(context)
+                                                    TweetMetaStore.clear(context)
                                                     reloadSnapshot()
                                                     Toast.makeText(context, "已清空历史记录", Toast.LENGTH_SHORT).show()
                                                 },
@@ -841,5 +845,6 @@ private fun loadSnapshot(context: android.content.Context): UiSnapshot {
         lastPushStatus = st.getString(Config.K_LAST_PUSH_STATUS, "") ?: "",
         historyMaxRecords = HistoryStore.maxRecords(context),
         history = HistoryStore.loadAll(context),
+        tweetMeta = TweetMetaStore.snapshot(context),
     )
 }

@@ -9,10 +9,15 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.OverscrollEffect
 import androidx.compose.foundation.OverscrollFactory
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
@@ -24,6 +29,7 @@ import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.invalidatePlacement
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
@@ -31,40 +37,73 @@ import kotlin.math.round
 import kotlin.math.sign
 
 /**
- * Replaces the rubber band that Miuix installs for every scrollable with a much tighter one.
+ * Swaps the rubber band Miuix installs for every scrollable with one that the page answers by
+ * *stretching* instead of by sliding.
  *
- * Miuix lets the content travel up to a third of the screen height, so yanking a short list drags
- * the whole card grid far enough to look like the page itself moved. Here the pull is still
- * animated — the page visibly reacts to the gesture — but the travel saturates at
- * [MAX_STRETCH_DP] and nothing scrolls past its own bounds.
+ * Miuix lets the content travel up to a third of the screen as a rigid translation, so yanking a
+ * short list drags the whole card grid far enough to look like the page came loose, and a gap opens
+ * above it. Here nothing leaves its place and nothing scrolls past its own bounds: the leftover pull
+ * becomes a vertical scale of the entire page, anchored on the edge being pulled, which is what every
+ * system sheet and every iOS screen does. The stretch is capped at [MAX_STRETCH_RATIO] of the content
+ * height so a hard yank cannot distort the layout beyond recognition.
+ *
+ * The scale is applied by this wrapper rather than by the scrollable, because a scrollable only spans
+ * its own box: scaling that box would stretch the list inside a fixed frame while the tab bar and the
+ * top bar stayed at their size. One shared [pull] value therefore drives the whole subtree, and each
+ * scrollable reports into it. Only one of them can be dragged at a time.
  *
  * Must be placed *inside* `MiuixTheme`, which is what installs the default factory.
  */
 @Composable
 internal fun NoRubberBandOverscroll(content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalOverscrollFactory provides StretchOverscrollFactory) {
-        content()
+    val pull = remember { mutableFloatStateOf(0f) }
+    val factory = remember(pull) {
+        object : OverscrollFactory {
+            override fun createOverscrollEffect(): OverscrollEffect =
+                StretchOverscrollEffect { value -> pull.floatValue = value }
+
+            override fun equals(other: Any?): Boolean = this === other
+
+            override fun hashCode(): Int = 1
+        }
+    }
+    CompositionLocalProvider(LocalOverscrollFactory provides factory) {
+        Box(
+            Modifier.graphicsLayer {
+                val dy = round(pull.floatValue)
+                val height = size.height
+                if (dy != 0f && height > 0f) {
+                    scaleY = (height + dy) / height
+                    transformOrigin = TransformOrigin(0.5f, if (dy > 0f) 0f else 1f)
+                } else {
+                    scaleY = 1f
+                }
+            },
+        ) {
+            content()
+        }
     }
 }
 
-/** How far the content may travel, in dp. */
-private val MAX_STRETCH_DP = 14.dp
+/** How much the page may stretch, as a fraction of the content height. */
+private const val MAX_STRETCH_RATIO = 0.06f
 
-private object StretchOverscrollFactory : OverscrollFactory {
-    override fun createOverscrollEffect(): OverscrollEffect = StretchOverscrollEffect()
+/** Floor for short pages, so the gesture still reads on a screenful of one card. */
+private val MIN_STRETCH_DP = 36.dp
 
-    override fun equals(other: Any?): Boolean = this === other
+/** Ceiling for tall pages, where a proportional limit would be a visible, ugly wobble. */
+private val MAX_STRETCH_DP = 110.dp
 
-    override fun hashCode(): Int = 1
-}
-
-private class StretchOverscrollEffect : OverscrollEffect {
-    /** Current displacement of the content, in px. */
+private class StretchOverscrollEffect(
+    private val report: (Float) -> Unit,
+) : OverscrollEffect {
+    /** Current stretch of the page, in px. Positive pulls the top edge, negative the bottom one. */
     var offset = 0f
         private set
 
-    private var limit = 14f
-    private var lastPlacedOffset = 0f
+    private var minLimit = 120f
+    private var maxLimit = 360f
+    private var limit = 120f
     private var rawY = 0f
 
     internal var requestPlacement: (() -> Unit)? = null
@@ -74,13 +113,32 @@ private class StretchOverscrollEffect : OverscrollEffect {
     override val isInProgress: Boolean
         get() = abs(offset) > 0.5f
 
-    internal fun attach(density: androidx.compose.ui.unit.Density) {
-        limit = with(density) { MAX_STRETCH_DP.toPx() }
+    internal fun attach(density: Density) {
+        with(density) {
+            minLimit = MIN_STRETCH_DP.toPx()
+            maxLimit = MAX_STRETCH_DP.toPx()
+        }
+        limit = minLimit
     }
 
     internal fun detach() {
         requestPlacement = null
         reset()
+    }
+
+    /** Keeps the stretch proportional to what is actually on screen. */
+    internal fun updateContentHeight(px: Int) {
+        if (px <= 0) {
+            return
+        }
+        val byRatio = px * MAX_STRETCH_RATIO
+        limit = byRatio.coerceIn(minLimit, maxLimit)
+        // A shorter page after a rotation cannot keep dragging further than its new limit. This runs
+        // during measure, so the value is applied directly instead of asking for a new placement.
+        if (abs(offset) > limit) {
+            offset = sign(offset) * limit
+            report(offset)
+        }
     }
 
     internal fun reset() {
@@ -89,20 +147,20 @@ private class StretchOverscrollEffect : OverscrollEffect {
     }
 
     private fun applyOffset(value: Float) {
-        offset = value
-        val rounded = round(value)
-        if (rounded != lastPlacedOffset) {
-            lastPlacedOffset = rounded
-            requestPlacement?.invoke()
+        if (value == offset) {
+            return
         }
+        offset = value
+        report(value)
+        requestPlacement?.invoke()
     }
 
     /**
-     * Maps an unbounded drag distance onto a displacement that saturates at [limit].
+     * Maps an unbounded drag distance onto a stretch that saturates at [limit].
      *
      * The curve reaches [limit] exactly when the finger has travelled [limit] as well, then flattens
-     * out, so the first few pixels feel linear like any other scroll and a hard yank never pulls the
-     * page further than the resting position plus a hair.
+     * out, so the first few pixels feel linear like any other scroll and a hard yank never distorts
+     * the page further than the cap.
      */
     private fun damped(raw: Float): Float {
         if (raw == 0f) return 0f
@@ -173,14 +231,12 @@ private class StretchOverscrollNode(
     }
 
     override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+        // The node exists only to learn the density and the height the stretch is proportional to;
+        // the scale itself is applied by NoRubberBandOverscroll around the whole page.
         val placeable = measurable.measure(constraints)
+        effect.updateContentHeight(placeable.height)
         return layout(placeable.width, placeable.height) {
-            placeable.placeWithLayer(0, 0) {
-                // A vertical-only stretch: the pull that reaches this node is the one the list
-                // could not consume, and the page above always scrolls vertically.
-                translationY = round(effect.offset)
-                clip = true
-            }
+            placeable.place(0, 0)
         }
     }
 }

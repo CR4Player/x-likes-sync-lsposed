@@ -13,12 +13,18 @@ import com.gdlm.xlikessync.Config;
 import com.gdlm.xlikessync.HistoryStore;
 import com.gdlm.xlikessync.IdStore;
 import com.gdlm.xlikessync.SyncProvider;
+import com.gdlm.xlikessync.TweetMeta;
+
+import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.Map;
@@ -38,6 +44,8 @@ public final class HookRuntime {
 
     private static final String TAG = "XLikesSync";
     private static final String EXTRA_BLOCKED = "xlikes_blocked";
+    /** How many tweet bodies are remembered in memory while X is running. */
+    private static final int META_CACHE_SIZE = 800;
     private static final String EXTRA_FAV_ID = "xlikes_fav_id";
     private static final String EXTRA_ACCOUNT_ID = "xlikes_account_id";
     private static final int MAX_JSON_BYTES = 12 * 1024 * 1024;
@@ -85,6 +93,32 @@ public final class HookRuntime {
         @Override
         public boolean contains(long id) {
             return IdStore.contains(sortedIds, id) || liveAddedIds.contains(id);
+        }
+    };
+
+    /**
+     * Bodies of the tweets this session walked past, newest last. A like is pushed a moment after
+     * the timeline that showed it, so the text is normally still here when the history row that
+     * references it is written; past the cap the oldest bodies are simply dropped.
+     */
+    private final Map<Long, JSONObject> metaCache = Collections.synchronizedMap(
+            new LinkedHashMap<Long, JSONObject>(128, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<Long, JSONObject> eldest) {
+                    return size() > META_CACHE_SIZE;
+                }
+            });
+
+    private final GraphQlLikePatcher.MetaSink metaSink = new GraphQlLikePatcher.MetaSink() {
+        @Override
+        public void onTweet(long id, TweetMeta meta) {
+            if (id <= 0L || meta == null) {
+                return;
+            }
+            if (metaCache.size() >= META_CACHE_SIZE && !metaCache.containsKey(id)) {
+                return;
+            }
+            metaCache.put(id, meta.toJson());
         }
     };
 
@@ -387,6 +421,7 @@ public final class HookRuntime {
                             param.setResult(bridge.buildBlockedUnfavoriteResponse(req));
                             unfavBlocked.incrementAndGet();
                             String blockUid = !reqUid.isEmpty() ? reqUid : lastAccountId;
+                            flushTweetMeta(Collections.singleton(tid));
                             appendHistoryToProvider(
                                     HistoryStore.TYPE_UNFAV_BLOCKED,
                                     String.valueOf(tid),
@@ -479,6 +514,7 @@ public final class HookRuntime {
                                                 ? extraUid
                                                 : (!lastAccountId.isEmpty() ? lastAccountId : readAccountIdFromXAppContext()));
                                 likesPushed.incrementAndGet();
+                                flushTweetMeta(Collections.singleton(favId));
                                 pushLikeToProvider(favId, favUid);
                                 XposedBridge.log(TAG + ": pushed new like " + favId
                                         + " uid=" + (favUid.isEmpty() ? "-" : favUid)
@@ -501,13 +537,14 @@ public final class HookRuntime {
                     responsesScanned.incrementAndGet();
 
                     Set<Long> newlyPatched = new HashSet<Long>();
-                    String patchedJson = GraphQlLikePatcher.patchResponseJson(json, idLookup, newlyPatched);
+                    String patchedJson = GraphQlLikePatcher.patchResponseJson(json, idLookup, newlyPatched, metaSink);
                     if (patchedJson != null && !newlyPatched.isEmpty()) {
                         param.setResult(bridge.replaceResponseBody(resp, patchedJson));
                         tweetsPatched.addAndGet(newlyPatched.size());
                         if (patchedIds.addAll(newlyPatched)) {
                             scheduleSavePatchedCache();
                         }
+                        flushTweetMeta(newlyPatched);
                         String opName = OkHttpBridge.extractGraphQlOperation(respUrl);
                         String opLabel = opName.isEmpty() ? "GraphQL" : opName;
                         if (newlyPatched.size() <= 8) {
@@ -579,6 +616,49 @@ public final class HookRuntime {
             return id;
         }
         return GraphQlLikePatcher.extractTweetId(url);
+    }
+
+    /**
+     * Hands the bodies of [ids] to the module, which is the only place that can store them: the
+     * hook runs inside X and its own filesystem would be wiped with the app's data.
+     */
+    private void flushTweetMeta(final Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return;
+        }
+        final JSONObject batch = new JSONObject();
+        for (Long id : ids) {
+            if (id == null) {
+                continue;
+            }
+            JSONObject meta = metaCache.get(id);
+            if (meta == null) {
+                continue;
+            }
+            try {
+                batch.put(String.valueOf(id), meta);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (batch.length() == 0) {
+            return;
+        }
+        bg.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Bundle extras = new Bundle();
+                    extras.putString(SyncProvider.EXTRA_TWEET_META_JSON, batch.toString());
+                    context.getContentResolver().call(
+                            SyncProvider.BASE_URI,
+                            SyncProvider.METHOD_PUT_TWEET_META,
+                            null,
+                            extras);
+                } catch (Throwable t) {
+                    lastError = "tweet_meta: " + t.getClass().getSimpleName();
+                }
+            }
+        });
     }
 
     private void pushLikeToProvider(final long tweetId, final String accountId) {

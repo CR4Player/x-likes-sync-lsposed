@@ -31,12 +31,14 @@ public class SyncProvider extends ContentProvider {
     public static final String METHOD_PUSH_LIKE = "push_like";
     public static final String METHOD_REPORT_STATS = "report_stats";
     public static final String METHOD_APPEND_HISTORY = "append_history";
+    public static final String METHOD_PUT_TWEET_META = "put_tweet_meta";
 
     public static final String EXTRA_HIST_TYPE = "hist_type";
     public static final String EXTRA_HIST_TWEET_ID = "hist_tweet_id";
     public static final String EXTRA_HIST_COUNT = "hist_count";
     public static final String EXTRA_HIST_ACCOUNT_ID = "hist_account_id";
     public static final String EXTRA_HIST_DETAIL = "hist_detail";
+    public static final String EXTRA_TWEET_META_JSON = "tweet_meta_json";
 
     @Override
     public boolean onCreate() {
@@ -147,6 +149,19 @@ public class SyncProvider extends ContentProvider {
                         extras.getInt(EXTRA_HIST_COUNT, 1),
                         extras.getString(EXTRA_HIST_ACCOUNT_ID, ""),
                         extras.getString(EXTRA_HIST_DETAIL, ""));
+            }
+            Bundle out = new Bundle();
+            out.putBoolean("ok", true);
+            return out;
+        }
+        if (METHOD_PUT_TWEET_META.equals(method)) {
+            String payload = extras != null ? extras.getString(EXTRA_TWEET_META_JSON, "") : "";
+            if (payload != null && !payload.isEmpty()) {
+                try {
+                    TweetMetaStore.merge(ctx, new org.json.JSONObject(payload));
+                } catch (Throwable t) {
+                    Log.e(TAG, "put_tweet_meta failed", t);
+                }
             }
             Bundle out = new Bundle();
             out.putBoolean("ok", true);

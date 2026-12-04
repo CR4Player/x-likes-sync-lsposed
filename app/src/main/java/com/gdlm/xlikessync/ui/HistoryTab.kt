@@ -1,10 +1,12 @@
 package com.gdlm.xlikessync.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,9 +20,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gdlm.xlikessync.HistoryStore
+import com.gdlm.xlikessync.TweetMeta
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.TabRow
@@ -32,6 +36,7 @@ import java.util.Locale
 
 internal fun LazyListScope.HistoryTab(
     entries: List<HistoryStore.Entry>,
+    meta: Map<String, TweetMeta>,
     onOpenTweet: (String) -> Unit,
 ) {
     item {
@@ -85,6 +90,7 @@ internal fun LazyListScope.HistoryTab(
                     filtered.forEach { entry ->
                         HistoryRow(
                             entry = entry,
+                            meta = meta[entry.tweetId],
                             showTypeBadge = filterIdx == 2,
                             showAccountId = multiAccount,
                             onOpenTweet = onOpenTweet,
@@ -96,9 +102,19 @@ internal fun LazyListScope.HistoryTab(
     }
 }
 
+/**
+ * One log line.
+ *
+ * The tweet id alone said nothing about which tweet a record was about, so the row leads with the
+ * body the hook captured when it rewrote that heart: one line of text, cut with an ellipsis, and
+ * `[图片]` / `[视频]` for posts that have no text at all. The original posting time is kept apart
+ * from the time the record itself was written, because "when did I like this" and "when did the
+ * module touch it" are different questions and only the first one is about the tweet.
+ */
 @Composable
 private fun HistoryRow(
     entry: HistoryStore.Entry,
+    meta: TweetMeta?,
     showTypeBadge: Boolean,
     showAccountId: Boolean,
     onOpenTweet: (String) -> Unit,
@@ -122,19 +138,15 @@ private fun HistoryRow(
         )
     }
 
-    val timeStr = if (entry.ts > 0L) {
-        SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(entry.ts))
-    } else {
-        "--"
+    val preview = meta?.preview().orEmpty()
+    // Without a captured body (rows written before this version, or a tweet whose response never
+    // reached the hook) the id is all there is - it stays, but only as the fallback.
+    val title = when {
+        preview.isNotEmpty() -> preview
+        entry.tweetId.isNotEmpty() -> "#${entry.tweetId}"
+        else -> "同步事件"
     }
-    // The tab already says what kind of record this is, so only the pushed-to-NAS rows keep a
-    // badge: those three outcomes share one tab and have to be told apart from each other.
-    val title = buildString {
-        append(if (entry.tweetId.isNotEmpty()) "#${entry.tweetId}" else "同步事件")
-        if (entry.count > 1 && !showTypeBadge) {
-            append(" · 共 ${entry.count} 条")
-        }
-    }
+    val tweetTime = meta?.createdAt?.takeIf { it > 0L }?.let { formatStamp(it) }
     // The operation name the patch happened on ("UserProfileOriginalsTimelineQuery" etc.) stays in
     // the stored detail for troubleshooting but is never shown: it changes with whichever timeline
     // the heart was rewritten on and means nothing to the reader.
@@ -148,47 +160,87 @@ private fun HistoryRow(
         HistoryStore.TYPE_PUSH_FAILED -> entry.detail.trim()
         else -> ""
     }
-    val summary = buildList {
+    val subline = buildList {
+        if (!meta?.author.isNullOrEmpty()) {
+            add("@${meta.author}")
+        }
+        if (tweetTime != null) {
+            add("原推 $tweetTime")
+        }
+        if (entry.count > 1) {
+            add("共 ${entry.count} 条")
+        }
         if (showAccountId && entry.accountId.isNotEmpty()) {
             add("UID ${entry.accountId}")
         }
         if (detail.isNotEmpty()) {
             add(detail)
         }
-    }.joinToString(" · ").ifEmpty { null }
+    }.joinToString(" · ")
 
-    BasicComponent(
-        title = title,
-        summary = summary,
-        onClick = {
-            if (entry.tweetId.isNotEmpty()) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = entry.tweetId.isNotEmpty()) {
                 onOpenTweet(entry.tweetId)
             }
-        },
-        endActions = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (showTypeBadge) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(badge.second)
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                    ) {
-                        Text(
-                            text = badge.first,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = badge.third,
-                        )
-                    }
-                }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = MiuixTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subline.isNotEmpty()) {
                 Text(
-                    text = timeStr,
+                    text = subline,
                     fontSize = 12.sp,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    modifier = Modifier.padding(start = 10.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
-        },
-    )
+        }
+        Column(
+            horizontalAlignment = Alignment.End,
+            modifier = Modifier.padding(start = 10.dp),
+        ) {
+            // The tab already says what kind of record this is, so only the pushed-to-NAS rows keep
+            // a badge: those three outcomes share one tab and have to be told apart from each other.
+            if (showTypeBadge) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(badge.second)
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = badge.first,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = badge.third,
+                    )
+                }
+            }
+            Text(
+                text = formatStamp(entry.ts),
+                fontSize = 12.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(top = if (showTypeBadge) 4.dp else 0.dp),
+            )
+        }
+    }
+}
+
+private fun formatStamp(ts: Long): String {
+    if (ts <= 0L) {
+        return "--"
+    }
+    return SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(ts))
 }
