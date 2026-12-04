@@ -86,13 +86,13 @@ internal fun NoRubberBandOverscroll(content: @Composable () -> Unit) {
 }
 
 /** How much the page may stretch, as a fraction of the content height. */
-private const val MAX_STRETCH_RATIO = 0.06f
+private const val MAX_STRETCH_RATIO = 0.1f
 
 /** Floor for short pages, so the gesture still reads on a screenful of one card. */
 private val MIN_STRETCH_DP = 36.dp
 
 /** Ceiling for tall pages, where a proportional limit would be a visible, ugly wobble. */
-private val MAX_STRETCH_DP = 110.dp
+private val MAX_STRETCH_DP = 140.dp
 
 private class StretchOverscrollEffect(
     private val report: (Float) -> Unit,
