@@ -27,6 +27,11 @@
 `jarsigner` 又会打乱 zipalign 的页对齐，导致设了 `extractNativeLibs=false` 的包在安装时报
 `Failed to extract native libraries, res=-2`，真机上装不上。
 
+注意签名方案的差异：`jarsigner` 只能写 v1（JAR）签名，而 Android 在收集证书时会直接拒绝
+这份包（`Failed to collect certificates ... Attempt to get length of null array`）；AGP 用
+`apksigner` 写出的是 v2/v3 签名，可以正常安装。实测同一个 APK：CI 产物 `adb install` 成功，
+本地 `jarsigner` 重签的版本被拒。所以本地只做源码校验与 javac 静态检查，装机一律用 CI 的产物。
+
 因此 `app/build.gradle.kts` 里显式写了 `packaging { jniLibs { useLegacyPackaging = true } }`，
 让 native 库走「安装时解压」的路径，不依赖 APK 内的页对齐。等有 Android SDK 的机器可用时，
 可以换成未解压式打包（`useLegacyPackaging = false`），那样启动更快。
