@@ -93,6 +93,7 @@ import com.gdlm.xlikessync.ui.NoRubberBandOverscroll
 import com.gdlm.xlikessync.ui.OverviewTab
 import com.gdlm.xlikessync.ui.SettingsTab
 import com.gdlm.xlikessync.ui.SyncTab
+import com.gdlm.xlikessync.ui.pageStretch
 import com.gdlm.xlikessync.ui.component.FloatingBottomBar
 import com.gdlm.xlikessync.ui.component.FloatingBottomBarItem
 import com.gdlm.xlikessync.ui.rememberBlurBackdrop
@@ -444,6 +445,7 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .pageStretch()
                                     .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
                             ) {
                                 LazyColumn(
@@ -587,6 +589,7 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .pageStretch()
                                     .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier)
                                     .then(
                                         if (snapshot.floatingBar && blurSupported) {
