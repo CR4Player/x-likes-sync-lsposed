@@ -4,16 +4,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -28,8 +25,6 @@ import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.TabRow
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -38,13 +33,11 @@ import java.util.Locale
 internal fun LazyListScope.HistoryTab(
     entries: List<HistoryStore.Entry>,
     onOpenTweet: (String) -> Unit,
-    onClearHistory: () -> Unit,
 ) {
     item {
         // Every row in this log is one of these three kinds, so an "all" tab would only mix
         // entries the user reads differently. The filter index stays saveable across rotation.
         var filterIdx by rememberSaveable { mutableIntStateOf(0) }
-        var confirmClear by rememberSaveable { mutableStateOf(false) }
         val patched = entries.filter { it.type == HistoryStore.TYPE_PATCHED }
         val blocked = entries.filter { it.type == HistoryStore.TYPE_UNFAV_BLOCKED }
         val pushed = entries.filter {
@@ -57,40 +50,26 @@ internal fun LazyListScope.HistoryTab(
             2 -> pushed
             else -> patched
         }
+        // The account id only disambiguates when more than one account shows up in the log;
+        // with a single account every row would repeat the same number.
+        val multiAccount = entries
+            .mapNotNull { it.accountId.takeIf { id -> id.isNotEmpty() } }
+            .distinct()
+            .size > 1
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // Counts live in the summary line below instead of the tab labels: a tab stays one
-            // tappable word, and the row cannot grow into a squeeze at large font scales.
+            // The count rides inside the capsule of its own tab, so the numbers sit exactly where
+            // the filter is chosen instead of in a separate summary line that has to be read twice.
             TabRow(
-                tabs = listOf("补亮", "防误删", "回传"),
+                tabs = listOf(
+                    "补亮 ${patched.size}",
+                    "防误删 ${blocked.size}",
+                    "回传 ${pushed.size}",
+                ),
                 selectedTabIndex = filterIdx,
                 onTabSelected = { filterIdx = it },
                 height = 44.dp,
             )
-
-            Card(insideMargin = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (filterIdx == 2) {
-                            "共 ${filtered.size} 条回传记录（最多保留 ${HistoryStore.MAX_RECORDS} 条）"
-                        } else {
-                            "共 ${filtered.size} 条记录 · ${filtered.sumOf { it.count }} 条推文（最多保留 ${HistoryStore.MAX_RECORDS} 条）"
-                        },
-                        fontSize = 13.sp,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                    if (entries.isNotEmpty()) {
-                        TextButton(
-                            text = "清空",
-                            onClick = { confirmClear = true },
-                        )
-                    }
-                }
-            }
 
             Card {
                 if (filtered.isEmpty()) {
@@ -104,35 +83,14 @@ internal fun LazyListScope.HistoryTab(
                     )
                 } else {
                     filtered.forEach { entry ->
-                        HistoryRow(entry = entry, onOpenTweet = onOpenTweet)
+                        HistoryRow(
+                            entry = entry,
+                            showTypeBadge = filterIdx == 2,
+                            showAccountId = multiAccount,
+                            onOpenTweet = onOpenTweet,
+                        )
                     }
                 }
-            }
-        }
-
-        OverlayDialog(
-            show = confirmClear,
-            title = "清空历史记录",
-            summary = "仅清理本地展示日志，不影响 NAS 归档与防误删缓存",
-            onDismissRequest = { confirmClear = false },
-        ) {
-            Row(
-                modifier = Modifier.padding(top = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                TextButton(
-                    text = "取消",
-                    onClick = { confirmClear = false },
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    text = "确认清空",
-                    onClick = {
-                        confirmClear = false
-                        onClearHistory()
-                    },
-                    modifier = Modifier.weight(1f),
-                )
             }
         }
     }
@@ -141,20 +99,12 @@ internal fun LazyListScope.HistoryTab(
 @Composable
 private fun HistoryRow(
     entry: HistoryStore.Entry,
+    showTypeBadge: Boolean,
+    showAccountId: Boolean,
     onOpenTweet: (String) -> Unit,
 ) {
     val isDark = LocalDarkTheme.current
-    val (label, bg, fg) = when (entry.type) {
-        HistoryStore.TYPE_PATCHED -> Triple(
-            if (entry.count > 1) "补亮 ×${entry.count}" else "补亮",
-            if (isDark) Color(0xFF3A223D) else Color(0xFFF5E6FA),
-            if (isDark) Color(0xFFE9A8F2) else Color(0xFF8E24AA),
-        )
-        HistoryStore.TYPE_UNFAV_BLOCKED -> Triple(
-            "防误删",
-            if (isDark) Color(0xFF3E2D14) else Color(0xFFFFF3CD),
-            if (isDark) Color(0xFFFFD56B) else Color(0xFF9A6700),
-        )
+    val badge = when (entry.type) {
         HistoryStore.TYPE_PUSH_OK -> Triple(
             if (entry.count > 1) "已回传 ×${entry.count}" else "已回传",
             if (isDark) Color(0xFF1A3825) else Color(0xFFDFFAE4),
@@ -173,21 +123,35 @@ private fun HistoryRow(
     }
 
     val timeStr = if (entry.ts > 0L) {
-        SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()).format(Date(entry.ts))
+        SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(entry.ts))
     } else {
         "--"
     }
+    // The tab already says what kind of record this is, so only the pushed-to-NAS rows keep a
+    // badge: those three outcomes share one tab and have to be told apart from each other.
     val title = buildString {
-        if (entry.tweetId.isNotEmpty()) {
-            append("#${entry.tweetId}")
-        } else {
-            append("同步事件")
-        }
-        if (entry.accountId.isNotEmpty()) {
-            append(" · UID ${entry.accountId}")
+        append(if (entry.tweetId.isNotEmpty()) "#${entry.tweetId}" else "同步事件")
+        if (entry.count > 1 && !showTypeBadge) {
+            append(" · 共 ${entry.count} 条")
         }
     }
-    val summary = if (entry.detail.isNotBlank()) "$timeStr · ${entry.detail}" else timeStr
+    // The operation name the patch happened on ("UserProfileOriginalsTimelineQuery" etc.) stays in
+    // the stored detail for troubleshooting but is never shown: it changes with whichever timeline
+    // the heart was rewritten on and means nothing to the reader.
+    val detail = when (entry.type) {
+        HistoryStore.TYPE_PUSH_OK,
+        HistoryStore.TYPE_PUSH_REJECTED,
+        HistoryStore.TYPE_PUSH_FAILED -> entry.detail.trim()
+        else -> ""
+    }
+    val summary = buildList {
+        if (showAccountId && entry.accountId.isNotEmpty()) {
+            add("UID ${entry.accountId}")
+        }
+        if (detail.isNotEmpty()) {
+            add(detail)
+        }
+    }.joinToString(" · ").ifEmpty { null }
 
     BasicComponent(
         title = title,
@@ -198,17 +162,27 @@ private fun HistoryRow(
             }
         },
         endActions = {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(bg)
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (showTypeBadge) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(badge.second)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = badge.first,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = badge.third,
+                        )
+                    }
+                }
                 Text(
-                    text = label,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = fg,
+                    text = timeStr,
+                    fontSize = 12.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(start = 10.dp),
                 )
             }
         },

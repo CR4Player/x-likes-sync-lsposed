@@ -19,7 +19,11 @@ import java.util.List;
 public final class HistoryStore {
 
     public static final String FILENAME = "xlikes_history.json";
-    public static final int MAX_RECORDS = 300;
+    /** How many entries are kept when the user has not picked a size. */
+    public static final int DEFAULT_MAX_RECORDS = 300;
+    public static final int MIN_MAX_RECORDS = 100;
+    /** Hard ceiling, so a bad preference value cannot make every append rewrite a huge file. */
+    public static final int HARD_MAX_RECORDS = 2000;
 
     public static final String TYPE_PATCHED = "PATCHED";
     public static final String TYPE_UNFAV_BLOCKED = "UNFAV_BLOCKED";
@@ -62,9 +66,10 @@ public final class HistoryStore {
         synchronized (LOCK) {
             File target = file(ctx);
             List<Entry> cur = loadFromFile(target);
-            List<Entry> next = new ArrayList<Entry>(Math.min(MAX_RECORDS, cur.size() + 1));
+            int limit = maxRecords(ctx);
+            List<Entry> next = new ArrayList<Entry>(Math.min(limit, cur.size() + 1));
             next.add(item);
-            for (int i = 0; i < cur.size() && next.size() < MAX_RECORDS; i++) {
+            for (int i = 0; i < cur.size() && next.size() < limit; i++) {
                 next.add(cur.get(i));
             }
             writeToFile(target, next);
@@ -76,8 +81,26 @@ public final class HistoryStore {
             return Collections.emptyList();
         }
         synchronized (LOCK) {
-            return loadFromFile(file(ctx));
+            List<Entry> all = loadFromFile(file(ctx));
+            int limit = maxRecords(ctx);
+            if (all.size() <= limit) {
+                return all;
+            }
+            return new ArrayList<Entry>(all.subList(0, limit));
         }
+    }
+
+    /** Parsed cap the user picked in settings, clamped to a usable range. */
+    public static int maxRecords(Context ctx) {
+        int picked = DEFAULT_MAX_RECORDS;
+        if (ctx != null) {
+            try {
+                picked = Config.prefs(ctx).getInt(Config.K_HISTORY_MAX, DEFAULT_MAX_RECORDS);
+            } catch (Throwable ignored) {
+                picked = DEFAULT_MAX_RECORDS;
+            }
+        }
+        return Math.max(MIN_MAX_RECORDS, Math.min(HARD_MAX_RECORDS, picked));
     }
 
     public static void clear(Context ctx) {
@@ -99,7 +122,7 @@ public final class HistoryStore {
         }
         try {
             JSONArray arr = new JSONArray(json);
-            for (int i = 0; i < arr.length() && out.size() < MAX_RECORDS; i++) {
+            for (int i = 0; i < arr.length() && out.size() < HARD_MAX_RECORDS; i++) {
                 JSONObject obj = arr.optJSONObject(i);
                 if (obj == null) {
                     continue;
@@ -122,7 +145,7 @@ public final class HistoryStore {
     public static String toJson(List<Entry> entries) {
         JSONArray arr = new JSONArray();
         if (entries != null) {
-            for (int i = 0; i < entries.size() && i < MAX_RECORDS; i++) {
+            for (int i = 0; i < entries.size() && i < HARD_MAX_RECORDS; i++) {
                 Entry e = entries.get(i);
                 if (e == null) {
                     continue;

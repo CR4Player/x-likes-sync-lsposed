@@ -53,7 +53,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.runtime.Composable
@@ -106,8 +105,8 @@ import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.NavigationBar
 import top.yukonga.miuix.kmp.basic.NavigationBarItem
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
@@ -152,6 +151,7 @@ data class UiSnapshot(
     val selectedProfileIds: Set<Int> = emptySet(),
     val lastAccountId: String = "",
     val lastPushStatus: String = "",
+    val historyMaxRecords: Int = HistoryStore.DEFAULT_MAX_RECORDS,
     val history: List<HistoryStore.Entry> = emptyList(),
 ) {
     val lastSyncSummary: String
@@ -492,22 +492,13 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                     Scaffold(
                         topBar = {
                             BlurredBar(backdrop) {
-                                TopAppBar(
+                                // A large title bar reserves a whole collapsed row for its action
+                                // icons; with the refresh button gone that row held nothing, so the
+                                // compact bar gives the height back to the list.
+                                SmallTopAppBar(
                                     title = pageTitles[currentPage],
                                     color = if (backdrop != null) Color.Transparent else surfaceColor,
                                     scrollBehavior = currentScroll,
-                                    actions = {
-                                        IconButton(onClick = {
-                                            reloadSnapshot()
-                                            Toast.makeText(context, "状态已刷新", Toast.LENGTH_SHORT).show()
-                                        }) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Refresh,
-                                                contentDescription = "刷新状态",
-                                                tint = MiuixTheme.colorScheme.onSurface,
-                                            )
-                                        }
-                                    },
                                 )
                             }
                         },
@@ -614,7 +605,7 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                                         .nestedScroll(scrollBehaviors[page].nestedScrollConnection)
                                         .padding(horizontal = 12.dp),
                                     contentPadding = PaddingValues(
-                                        top = innerPadding.calculateTopPadding() + 12.dp,
+                                        top = innerPadding.calculateTopPadding() + 8.dp,
                                         bottom = innerPadding.calculateBottomPadding() + 24.dp,
                                     ),
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -649,9 +640,6 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                                             onSaveConfig = { saveServerAndToken(showToast = true) },
                                             onRefreshProfiles = { refreshProfiles() },
                                             onSaveAndSync = { runSync(force = true) },
-                                            onSelectInterval = { minutes ->
-                                                persistPref { putInt(Config.K_SYNC_INTERVAL_MIN, minutes) }
-                                            },
                                             onToggleProfileFilter = { profileId, checked ->
                                                 val curSet = if (snapshot.profileFilterCustom) {
                                                     snapshot.selectedProfileIds
@@ -680,15 +668,18 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                                                     Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
                                                 }
                                             },
+                                        )
+
+                                        else -> SettingsTab(
+                                            snapshot = snapshot,
                                             onClearHistory = {
                                                 HistoryStore.clear(context)
                                                 reloadSnapshot()
                                                 Toast.makeText(context, "已清空历史记录", Toast.LENGTH_SHORT).show()
                                             },
-                                        )
-
-                                        else -> SettingsTab(
-                                            snapshot = snapshot,
+                                            onSelectHistoryMax = { limit ->
+                                                persistPref { putInt(Config.K_HISTORY_MAX, limit) }
+                                            },
                                             onToggleEnabled = { value ->
                                                 persistPref { putBoolean(Config.K_ENABLED, value) }
                                             },
@@ -700,6 +691,9 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                                             },
                                             onToggleShowToast = { value ->
                                                 persistPref { putBoolean(Config.K_SHOW_TOAST, value) }
+                                            },
+                                            onSelectInterval = { minutes ->
+                                                persistPref { putInt(Config.K_SYNC_INTERVAL_MIN, minutes) }
                                             },
                                             onOpenAppearance = { showAppearance = true },
                                             onOpenXAppDetails = {
@@ -836,6 +830,7 @@ private fun loadSnapshot(context: android.content.Context): UiSnapshot {
         ),
         lastAccountId = st.getString(Config.S_LAST_ACCOUNT_ID, "") ?: "",
         lastPushStatus = st.getString(Config.K_LAST_PUSH_STATUS, "") ?: "",
+        historyMaxRecords = HistoryStore.maxRecords(context),
         history = HistoryStore.loadAll(context),
     )
 }

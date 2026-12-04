@@ -41,6 +41,7 @@ public final class Config {
     public static final String K_FLOATING_BAR = "appearance_floating_bar";
     public static final String K_LIQUID_GLASS = "appearance_liquid_glass";
     public static final String K_UI_SCALE = "appearance_scale";
+    public static final String K_HISTORY_MAX = "history_max_records";
 
     public static final String K_PROFILE_FILTER_CUSTOM = "profile_filter_custom";
     public static final String K_SELECTED_PROFILE_IDS = "selected_profile_ids";

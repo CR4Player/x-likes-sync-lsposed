@@ -1,19 +1,28 @@
 package com.gdlm.xlikessync.ui
 
 import android.os.Build
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SettingsApplications
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -21,12 +30,22 @@ import com.gdlm.xlikessync.BuildConfig
 import com.gdlm.xlikessync.UiSnapshot
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.preference.OverlaySpinnerPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private val SettingsTitleMargin = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
+
+// Mirrors Config.K_SYNC_INTERVAL_MIN: 0 means "only when I ask".
+private val INTERVAL_MINUTES = intArrayOf(15, 30, 60, 120, 360, 0)
+
+// Mirrors HistoryStore.maxRecords(). 0 is not a valid size: the log would lose every row.
+private val HISTORY_LIMITS = intArrayOf(100, 200, 300, 500, 1000, 2000)
 
 internal fun LazyListScope.SettingsTab(
     snapshot: UiSnapshot,
@@ -34,6 +53,9 @@ internal fun LazyListScope.SettingsTab(
     onToggleGuardUnfavorite: (Boolean) -> Unit,
     onTogglePushLikes: (Boolean) -> Unit,
     onToggleShowToast: (Boolean) -> Unit,
+    onSelectInterval: (Int) -> Unit,
+    onSelectHistoryMax: (Int) -> Unit,
+    onClearHistory: () -> Unit,
     onOpenAppearance: () -> Unit,
     onOpenXAppDetails: () -> Unit,
 ) {
@@ -72,6 +94,88 @@ internal fun LazyListScope.SettingsTab(
                 enabled = snapshot.enabled,
                 onCheckedChange = onToggleShowToast,
             )
+            // Applies the moment it is picked, unlike the NAS address and token above, because
+            // there is nothing to validate: the choice only schedules the next check.
+            val intervalIndex = INTERVAL_MINUTES.indexOf(snapshot.syncIntervalMin).let {
+                if (it >= 0) it else 1
+            }
+            OverlaySpinnerPreference(
+                title = "自动同步间隔",
+                summary = "X 启动读取配置时按此间隔检查 NAS 更新",
+                startAction = { SettingIcon(Icons.Rounded.Schedule) },
+                items = listOf(
+                    DropdownItem("15 分钟"),
+                    DropdownItem("30 分钟 (推荐)"),
+                    DropdownItem("1 小时"),
+                    DropdownItem("2 小时"),
+                    DropdownItem("6 小时"),
+                    DropdownItem("仅手动同步"),
+                ),
+                selectedIndex = intervalIndex,
+                onSelectedIndexChange = { idx ->
+                    onSelectInterval(INTERVAL_MINUTES[idx.coerceIn(0, INTERVAL_MINUTES.lastIndex)])
+                },
+                enabled = snapshot.enabled,
+            )
+        }
+    }
+
+    item { SmallTitle(text = "历史记录", insideMargin = SettingsTitleMargin) }
+
+    item {
+        var confirmClear by rememberSaveable { mutableStateOf(false) }
+        val limitIndex = HISTORY_LIMITS.indexOf(snapshot.historyMaxRecords).let {
+            if (it >= 0) it else 2
+        }
+        Card {
+            // The size is a display cap, not an archive switch: shrinking it trims the local log
+            // on the next read and never touches what is already archived on the NAS.
+            OverlaySpinnerPreference(
+                title = "保留记录条数",
+                summary = "仅影响本机展示日志，超出部分自动丢弃最早记录",
+                startAction = { SettingIcon(Icons.Rounded.History) },
+                items = HISTORY_LIMITS.map { DropdownItem("$it 条") },
+                selectedIndex = limitIndex,
+                onSelectedIndexChange = { idx ->
+                    onSelectHistoryMax(HISTORY_LIMITS[idx.coerceIn(0, HISTORY_LIMITS.lastIndex)])
+                },
+            )
+            ArrowPreference(
+                title = "清空历史记录",
+                summary = if (snapshot.history.isEmpty()) {
+                    "当前没有记录"
+                } else {
+                    "共 ${snapshot.history.size} 条，仅清理本地展示日志"
+                },
+                startAction = { SettingIcon(Icons.Rounded.DeleteSweep) },
+                onClick = { confirmClear = true },
+                enabled = snapshot.history.isNotEmpty(),
+            )
+        }
+        OverlayDialog(
+            show = confirmClear,
+            title = "清空历史记录",
+            summary = "仅清理本地展示日志，不影响 NAS 归档与防误删缓存",
+            onDismissRequest = { confirmClear = false },
+        ) {
+            Row(
+                modifier = Modifier.padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TextButton(
+                    text = "取消",
+                    onClick = { confirmClear = false },
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = "确认清空",
+                    onClick = {
+                        confirmClear = false
+                        onClearHistory()
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 

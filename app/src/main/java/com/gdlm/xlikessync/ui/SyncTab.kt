@@ -7,23 +7,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.gdlm.xlikessync.UiSnapshot
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.DropdownItem
-import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.preference.OverlaySpinnerPreference
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-private val INTERVAL_MINUTES = intArrayOf(15, 30, 60, 120, 360, 0)
 private val SyncTitleMargin = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
 
 internal fun LazyListScope.SyncTab(
@@ -37,7 +30,6 @@ internal fun LazyListScope.SyncTab(
     onSaveConfig: () -> Unit,
     onRefreshProfiles: () -> Unit,
     onSaveAndSync: () -> Unit,
-    onSelectInterval: (Int) -> Unit,
     onToggleProfileFilter: (Int, Boolean) -> Unit,
 ) {
     item { SmallTitle(text = "NAS 同步服务", insideMargin = SyncTitleMargin) }
@@ -130,37 +122,10 @@ internal fun LazyListScope.SyncTab(
         }
     }
 
-    item { SmallTitle(text = "同步策略与状态", insideMargin = SyncTitleMargin) }
+    item { SmallTitle(text = "同步状态", insideMargin = SyncTitleMargin) }
 
     item {
-        val selectedIndex = INTERVAL_MINUTES.indexOf(snapshot.syncIntervalMin).let {
-            if (it >= 0) it else 1
-        }
         Card {
-            OverlaySpinnerPreference(
-                title = "自动同步间隔",
-                summary = "X 启动读取配置时按此间隔检查更新",
-                startAction = {
-                    Icon(
-                        imageVector = Icons.Rounded.Schedule,
-                        contentDescription = null,
-                        modifier = Modifier.padding(end = 6.dp),
-                        tint = MiuixTheme.colorScheme.onBackground,
-                    )
-                },
-                items = listOf(
-                    DropdownItem("15 分钟"),
-                    DropdownItem("30 分钟 (推荐)"),
-                    DropdownItem("1 小时"),
-                    DropdownItem("2 小时"),
-                    DropdownItem("6 小时"),
-                    DropdownItem("仅手动同步"),
-                ),
-                selectedIndex = selectedIndex,
-                onSelectedIndexChange = { idx ->
-                    onSelectInterval(INTERVAL_MINUTES[idx.coerceIn(0, INTERVAL_MINUTES.lastIndex)])
-                },
-            )
             BasicComponent(
                 title = "本地缓存",
                 summary = "归档 ${snapshot.idsCount} 条 (v${snapshot.idsVersion}) · 保护 ${snapshot.patchedCacheSize} 条 · 待补传 ${snapshot.pendingPushCount} 条",
