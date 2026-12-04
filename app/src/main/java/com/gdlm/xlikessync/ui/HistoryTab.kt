@@ -139,7 +139,11 @@ private fun HistoryRow(
     // the stored detail for troubleshooting but is never shown: it changes with whichever timeline
     // the heart was rewritten on and means nothing to the reader.
     val detail = when (entry.type) {
-        HistoryStore.TYPE_PUSH_OK,
+        // The badge already states the outcome, so the successful case only has to name the
+        // archive it landed in; failures keep their message because it says why.
+        HistoryStore.TYPE_PUSH_OK -> entry.detail.trim()
+            .removePrefix("已回传至「")
+            .removeSuffix("」")
         HistoryStore.TYPE_PUSH_REJECTED,
         HistoryStore.TYPE_PUSH_FAILED -> entry.detail.trim()
         else -> ""
