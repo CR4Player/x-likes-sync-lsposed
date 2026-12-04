@@ -122,7 +122,7 @@ private fun HistoryRow(
     val isDark = LocalDarkTheme.current
     val badge = when (entry.type) {
         HistoryStore.TYPE_PUSH_OK -> Triple(
-            if (entry.count > 1) "已回传 ×${entry.count}" else "已回传",
+            "已回传",
             if (isDark) Color(0xFF1A3825) else Color(0xFFDFFAE4),
             if (isDark) Color(0xFF6BE28D) else Color(0xFF1B7F3B),
         )
@@ -165,12 +165,6 @@ private fun HistoryRow(
         if (!meta?.author.isNullOrEmpty()) {
             add("@${meta.author}")
         }
-        if (tweetTime != null) {
-            add("记录 ${formatStamp(entry.ts)}")
-        }
-        if (entry.count > 1) {
-            add("共 ${entry.count} 次")
-        }
         if (showAccountId && entry.accountId.isNotEmpty()) {
             add("UID ${entry.accountId}")
         }
@@ -185,7 +179,7 @@ private fun HistoryRow(
             .clickable(enabled = entry.tweetId.isNotEmpty()) {
                 onOpenTweet(entry.tweetId)
             }
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -197,15 +191,39 @@ private fun HistoryRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (subline.isNotEmpty()) {
-                Text(
-                    text = subline,
-                    fontSize = 12.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
+            if (subline.isNotEmpty() || entry.count > 1) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 3.dp),
+                ) {
+                    if (subline.isNotEmpty()) {
+                        Text(
+                            text = subline,
+                            fontSize = 12.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    // A repeated heart is still one post, so the count rides in a capsule next to
+                    // the row instead of taking a second log line of its own.
+                    if (entry.count > 1) {
+                        Box(
+                            modifier = Modifier
+                                .padding(start = if (subline.isEmpty()) 0.dp else 6.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(if (isDark) Color(0xFF282C34) else Color(0xFFE9EEF5))
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = "共 ${entry.count} 次",
+                                fontSize = 11.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        }
+                    }
+                }
             }
         }
         Column(
@@ -234,7 +252,7 @@ private fun HistoryRow(
             // nothing to tell the two apart and the row just carries the record time.
             Text(
                 text = tweetTime ?: formatStamp(entry.ts),
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier.padding(top = if (showTypeBadge) 4.dp else 0.dp),
             )
@@ -254,5 +272,7 @@ private fun formatStamp(ts: Long): String {
     if (ts <= 0L) {
         return "--"
     }
-    return SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(ts))
+    // The rows that matter here are the old ones - that is exactly why the module went back to
+    // fill them in - so a date without a year is useless information.
+    return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(ts))
 }
