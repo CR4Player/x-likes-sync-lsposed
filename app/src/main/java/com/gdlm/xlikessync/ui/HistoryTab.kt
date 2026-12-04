@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,11 +89,21 @@ internal fun LazyListScope.HistoryTab(
                         },
                     )
                 } else {
-                    filtered.forEach { entry ->
+                    filtered.forEachIndexed { index, entry ->
+                        if (index > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .height(1.dp)
+                                    .background(
+                                        MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.15f),
+                                    ),
+                            )
+                        }
                         HistoryRow(
                             entry = entry,
                             meta = meta[entry.tweetId],
-                            showTypeBadge = filterIdx == 2,
                             showAccountId = multiAccount,
                             onOpenTweet = onOpenTweet,
                         )
@@ -103,56 +115,37 @@ internal fun LazyListScope.HistoryTab(
 }
 
 /**
- * One log line.
+ * One log line, three lines tall.
  *
- * The tweet id alone said nothing about which tweet a record was about, so the row leads with the
- * body the hook captured when it rewrote that heart: one line of text, cut with an ellipsis, and
- * `[图片]` / `[视频]` for posts that have no text at all. The original posting time is kept apart
- * from the time the record itself was written, because "when did I like this" and "when did the
- * module touch it" are different questions and only the first one is about the tweet.
+ * The header carries the post itself - two lines of the body, `[图片]` / `[视频]` for posts without
+ * text, or a note when nothing was captured. The tail of the row is a small stack on the right: how
+ * often it happened, when the post went out, when the record was written. The account sits on the
+ * row's last line so it lines up with the record time instead of floating next to the badge.
+ *
+ * Both timestamps use a monospaced face: a proportional one makes two rows of dates look ragged
+ * even when every character is in place.
  */
 @Composable
 private fun HistoryRow(
     entry: HistoryStore.Entry,
     meta: TweetMeta?,
-    showTypeBadge: Boolean,
     showAccountId: Boolean,
     onOpenTweet: (String) -> Unit,
 ) {
     val isDark = LocalDarkTheme.current
-    val badge = when (entry.type) {
-        HistoryStore.TYPE_PUSH_OK -> Triple(
-            "已回传",
-            if (isDark) Color(0xFF1A3825) else Color(0xFFDFFAE4),
-            if (isDark) Color(0xFF6BE28D) else Color(0xFF1B7F3B),
-        )
-        HistoryStore.TYPE_PUSH_REJECTED -> Triple(
-            "已拒绝",
-            if (isDark) Color(0xFF421E22) else Color(0xFFFDE7E9),
-            if (isDark) Color(0xFFFF9AA2) else Color(0xFFC62828),
-        )
-        else -> Triple(
-            "待补传",
-            if (isDark) Color(0xFF282C34) else Color(0xFFE9EEF5),
-            MiuixTheme.colorScheme.onSurfaceVariantSummary,
-        )
-    }
-
     val preview = meta?.preview().orEmpty()
-    // Rows written before the body was captured (or whose response never reached the hook) have
-    // nothing to show. The id used to be printed here; it says nothing about the post, so a plain
-    // note is all this row can honestly offer.
     val title = when {
         preview.isNotEmpty() -> preview
         entry.tweetId.isNotEmpty() -> "未采集到正文"
         else -> "同步事件"
     }
-    val tweetTime = meta?.createdAt?.takeIf { it > 0L }?.let { formatStamp(it) }
+    val postTime = meta?.createdAt?.takeIf { it > 0L }?.let { formatStamp(it) }
+    val recordTime = formatStamp(entry.ts)
     // The operation name the patch happened on ("UserProfileOriginalsTimelineQuery" etc.) stays in
     // the stored detail for troubleshooting but is never shown: it changes with whichever timeline
     // the heart was rewritten on and means nothing to the reader.
     val detail = when (entry.type) {
-        // The badge already states the outcome, so the successful case only has to name the
+        // The capsule already states the outcome, so the successful case only has to name the
         // archive it landed in; failures keep their message because it says why.
         HistoryStore.TYPE_PUSH_OK -> entry.detail.trim()
             .removePrefix("已回传至「")
@@ -161,7 +154,7 @@ private fun HistoryRow(
         HistoryStore.TYPE_PUSH_FAILED -> entry.detail.trim()
         else -> ""
     }
-    val subline = buildList {
+    val account = buildList {
         if (!meta?.author.isNullOrEmpty()) {
             add("@${meta.author}")
         }
@@ -172,98 +165,107 @@ private fun HistoryRow(
             add(detail)
         }
     }.joinToString(" · ")
+    // Each tab counts a different thing, so each tab words its capsule differently. Pushes happen
+    // once per heart by construction, which is why that page keeps the outcome instead of a count.
+    val capsule: Triple<String, Color, Color> = when (entry.type) {
+        HistoryStore.TYPE_PUSH_OK -> Triple(
+            "已回传",
+            if (isDark) Color(0xFF1A3825) else Color(0xFFDFFAE4),
+            if (isDark) Color(0xFF6BE28D) else Color(0xFF1B7F3B),
+        )
+        HistoryStore.TYPE_PUSH_REJECTED -> Triple(
+            "已拒绝",
+            if (isDark) Color(0xFF421E22) else Color(0xFFFDE7E9),
+            if (isDark) Color(0xFFFF9AA2) else Color(0xFFC62828),
+        )
+        HistoryStore.TYPE_PUSH_FAILED -> Triple(
+            "回传失败",
+            if (isDark) Color(0xFF421E22) else Color(0xFFFDE7E9),
+            if (isDark) Color(0xFFFF9AA2) else Color(0xFFC62828),
+        )
+        HistoryStore.TYPE_UNFAV_BLOCKED -> Triple(
+            "阻止 ${entry.count} 次",
+            if (isDark) Color(0xFF3B2F16) else Color(0xFFFFF3DC),
+            if (isDark) Color(0xFFE8B75B) else Color(0xFF9A6413),
+        )
+        else -> Triple(
+            "补全 ${entry.count} 次",
+            if (isDark) Color(0xFF282C34) else Color(0xFFE9EEF5),
+            MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+    }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = entry.tweetId.isNotEmpty()) {
                 onOpenTweet(entry.tweetId)
             }
             .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Row(verticalAlignment = Alignment.Top) {
             Text(
                 text = title,
                 fontSize = 15.sp,
+                lineHeight = 21.sp,
                 fontWeight = FontWeight.Medium,
                 color = MiuixTheme.colorScheme.onSurface,
-                maxLines = 1,
+                // Two lines, always: a one-line row next to a two-line row would put the account
+                // on a different height for every entry.
+                minLines = 2,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-            if (subline.isNotEmpty() || entry.count > 1) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(top = 3.dp),
-                ) {
-                    if (subline.isNotEmpty()) {
-                        Text(
-                            text = subline,
-                            fontSize = 12.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                    // A repeated heart is still one post, so the count rides in a capsule next to
-                    // the row instead of taking a second log line of its own.
-                    if (entry.count > 1) {
-                        Box(
-                            modifier = Modifier
-                                .padding(start = if (subline.isEmpty()) 0.dp else 6.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(if (isDark) Color(0xFF282C34) else Color(0xFFE9EEF5))
-                                .padding(horizontal = 6.dp, vertical = 1.dp),
-                        ) {
-                            Text(
-                                text = "共 ${entry.count} 次",
-                                fontSize = 11.sp,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        Column(
-            horizontalAlignment = Alignment.End,
-            modifier = Modifier.padding(start = 10.dp),
-        ) {
-            // The tab already says what kind of record this is, so only the pushed-to-NAS rows keep
-            // a badge: those three outcomes share one tab and have to be told apart from each other.
-            if (showTypeBadge) {
+            Column(
+                horizontalAlignment = Alignment.End,
+                modifier = Modifier.padding(start = 12.dp),
+            ) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(badge.second)
+                        .background(capsule.second)
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 ) {
                     Text(
-                        text = badge.first,
+                        text = capsule.first,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
-                        color = badge.third,
+                        color = capsule.third,
+                    )
+                }
+                if (postTime != null) {
+                    Text(
+                        text = postTime,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.padding(top = 5.dp),
                     )
                 }
             }
-            // The row is one post, so the post's own time leads; the moment the module acted on it
-            // follows underneath, quieter, and only when the body was captured - otherwise there is
-            // nothing to tell the two apart and the row just carries the record time.
+        }
+        Row(
+            verticalAlignment = Alignment.Bottom,
+            modifier = Modifier.padding(top = 4.dp),
+        ) {
             Text(
-                text = tweetTime ?: formatStamp(entry.ts),
+                text = account,
                 fontSize = 11.sp,
+                lineHeight = 16.sp,
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(top = if (showTypeBadge) 4.dp else 0.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-            if (tweetTime != null) {
-                Text(
-                    text = formatStamp(entry.ts),
-                    fontSize = 11.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.65f),
-                    modifier = Modifier.padding(top = 1.dp),
-                )
-            }
+            Text(
+                text = recordTime,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                fontFamily = FontFamily.Monospace,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.7f),
+                modifier = Modifier.padding(start = 12.dp),
+            )
         }
     }
 }
