@@ -72,7 +72,11 @@ public final class TweetMetaStore {
                 String key = keys.next();
                 JSONObject meta = incoming.optJSONObject(key);
                 if (meta != null) {
-                    raw.put(key, meta);
+                    try {
+                        raw.put(key, meta);
+                    } catch (org.json.JSONException ignored) {
+                        // A key the parser refuses simply does not get cached.
+                    }
                 }
             }
             if (raw.length() > MAX_ENTRIES) {
