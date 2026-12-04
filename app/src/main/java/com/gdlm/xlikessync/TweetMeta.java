@@ -35,6 +35,14 @@ public final class TweetMeta {
     }
 
     /**
+     * True when a response has nothing left to teach us: a post keeps its body, its author and its
+     * date forever, so every later sighting of the same id is a duplicate.
+     */
+    public boolean isComplete() {
+        return !author.isEmpty() && createdAt > 0L && (!text.isEmpty() || !media.isEmpty());
+    }
+
+    /**
      * The single line the history page prints. Image-only and video-only posts have no text at all,
      * and a row that shows nothing but a timestamp is exactly the problem this replaces.
      */

@@ -67,17 +67,27 @@ public final class TweetMetaStore {
         }
         synchronized (LOCK) {
             JSONObject raw = loadRaw(ctx);
+            boolean changed = false;
             Iterator<String> keys = incoming.keys();
             while (keys.hasNext()) {
                 String key = keys.next();
-                JSONObject meta = incoming.optJSONObject(key);
-                if (meta != null) {
-                    try {
-                        raw.put(key, meta);
-                    } catch (org.json.JSONException ignored) {
-                        // A key the parser refuses simply does not get cached.
-                    }
+                TweetMeta fresh = TweetMeta.fromJson(incoming.optJSONObject(key));
+                if (fresh == null) {
+                    continue;
                 }
+                TweetMeta kept = prefer(TweetMeta.fromJson(raw.optJSONObject(key)), fresh);
+                if (same(kept, TweetMeta.fromJson(raw.optJSONObject(key)))) {
+                    continue;
+                }
+                try {
+                    raw.put(key, kept.toJson());
+                    changed = true;
+                } catch (org.json.JSONException ignored) {
+                    // A key the parser refuses simply does not get cached.
+                }
+            }
+            if (!changed) {
+                return;
             }
             if (raw.length() > MAX_ENTRIES) {
                 List<String> ids = new ArrayList<String>();
@@ -91,6 +101,35 @@ public final class TweetMetaStore {
             }
             saveRaw(ctx, raw);
         }
+    }
+
+    /**
+     * A post keeps its body, its author and its date forever, so the first capture wins and later
+     * responses only fill in what is still missing - a response that happens to carry nothing but
+     * the author must not erase a body that was already captured.
+     */
+    private static TweetMeta prefer(TweetMeta old, TweetMeta fresh) {
+        if (old == null) {
+            return fresh;
+        }
+        if (old.isComplete()) {
+            return old;
+        }
+        String text = fresh.text.isEmpty() ? old.text : fresh.text;
+        String author = fresh.author.isEmpty() ? old.author : fresh.author;
+        long createdAt = fresh.createdAt > 0L ? fresh.createdAt : old.createdAt;
+        String media = fresh.media.isEmpty() ? old.media : fresh.media;
+        return new TweetMeta(text, author, createdAt, media);
+    }
+
+    private static boolean same(TweetMeta a, TweetMeta b) {
+        if (a == null || b == null) {
+            return a == b;
+        }
+        return a.text.equals(b.text)
+                && a.author.equals(b.author)
+                && a.createdAt == b.createdAt
+                && a.media.equals(b.media);
     }
 
     public static void clear(Context ctx) {

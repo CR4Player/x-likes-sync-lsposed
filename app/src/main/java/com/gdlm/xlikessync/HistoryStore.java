@@ -91,12 +91,16 @@ public final class HistoryStore {
      */
     private static Entry folded(List<Entry> cur, Entry item) {
         int total = item.count;
+        String accountId = item.accountId;
         for (Entry old : cur) {
             if (sameRow(old, item)) {
                 total += old.count;
+                if (accountId.isEmpty()) {
+                    accountId = old.accountId;
+                }
             }
         }
-        return new Entry(item.ts, item.type, item.tweetId, total, item.accountId, item.detail);
+        return new Entry(item.ts, item.type, item.tweetId, total, accountId, item.detail);
     }
 
     private static boolean sameRow(Entry a, Entry b) {
