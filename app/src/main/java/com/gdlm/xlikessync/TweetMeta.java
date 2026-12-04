@@ -105,6 +105,19 @@ public final class TweetMeta {
         return sb.toString();
     }
 
+    /**
+     * Drops the shortened links X keeps at the end of a post.
+     *
+     * A post that is nothing but a picture or a video carries no words at all, only the t.co URLs of
+     * its own media, and those would fill the preview line with something the reader cannot use.
+     */
+    public static String stripLinks(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        return raw.replaceAll("https?://t\\.co/\\w+", " ");
+    }
+
     /** Turns X's "Wed Oct 10 20:19:39 +0000 2018" into epoch millis. */
     public static long parseCreatedAt(String raw) {
         if (raw == null) {

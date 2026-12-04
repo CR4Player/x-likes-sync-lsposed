@@ -10,6 +10,7 @@ import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
 import java.io.StringReader;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
@@ -100,6 +101,55 @@ public class CoreUnitTest {
         assertFalse(unmatched.getJSONObject("perspective").getBoolean("favorited"));
 
         assertNull(GraphQlLikePatcher.patchResponseJson(patched, id -> id == 1923397786399047716L, null));
+    }
+
+    @Test
+    public void metaSinkReadsTheDetailsShapeTheCurrentAppSends() {
+        String json = "{"
+                + "\"data\":{\"entry\":{"
+                + "\"__typename\":\"Tweet\",\"rest_id\":\"1923397786399047716\","
+                + "\"core\":{\"user_results\":{\"result\":{"
+                + "\"__typename\":\"User\",\"legacy\":{\"profile_interstitial_type\":\"\"},"
+                + "\"core\":{\"name\":\"Netflix\",\"screen_name\":\"netflix\"}}}},"
+                + "\"details\":{\"full_text\":\"hello there https://t.co/abcDEF\","
+                + "\"created_at_ms\":1796262349000},"
+                + "\"legacy\":{\"lang\":\"en\",\"favorited\":false}}}}";
+        List<Long> ids = new ArrayList<Long>();
+        List<TweetMeta> metas = new ArrayList<TweetMeta>();
+        GraphQlLikePatcher.patchResponseJson(
+                json,
+                id -> id == 1923397786399047716L,
+                null,
+                (id, meta) -> {
+                    ids.add(id);
+                    metas.add(meta);
+                });
+        assertEquals(1, ids.size());
+        assertEquals(Long.valueOf(1923397786399047716L), ids.get(0));
+        TweetMeta meta = metas.get(0);
+        assertEquals("hello there", meta.text);
+        assertEquals("netflix", meta.author);
+        assertEquals(1796262349000L, meta.createdAt);
+        assertEquals("hello there", meta.preview());
+    }
+
+    @Test
+    public void imageOnlyPostPreviewsAsAPlaceholderInsteadOfLinkSoup() {
+        String json = "{"
+                + "\"data\":{\"entry\":{"
+                + "\"__typename\":\"Tweet\",\"rest_id\":\"1923397786399047717\","
+                + "\"details\":{\"full_text\":\"https://t.co/vuy2AYlKBs https://t.co/QugCNnZY7P\","
+                + "\"created_at_ms\":1796262349000,"
+                + "\"media_entities\":[{\"media_results\":{\"result\":{"
+                + "\"__typename\":\"ApiMedia\",\"media_info\":{\"__typename\":\"ApiVideo\"}}}}]},"
+                + "\"legacy\":{\"lang\":\"zxx\",\"favorited\":false}}}}";
+        List<TweetMeta> metas = new ArrayList<TweetMeta>();
+        GraphQlLikePatcher.patchResponseJson(
+                json, id -> id == 1923397786399047717L, null, (id, meta) -> metas.add(meta));
+        assertEquals(1, metas.size());
+        assertEquals("", metas.get(0).text);
+        assertEquals(TweetMeta.MEDIA_VIDEO, metas.get(0).media);
+        assertEquals("[视频]", metas.get(0).preview());
     }
 
     @Test

@@ -288,32 +288,64 @@ public final class GraphQlLikePatcher {
      * which is what keeps unrelated objects out of the cache.
      */
     private static TweetMeta readMeta(JSONObject obj) {
+        JSONObject details = obj.optJSONObject("details");
         JSONObject legacy = obj.optJSONObject("legacy");
-        if (legacy == null) {
+        if (details == null && legacy == null) {
             return null;
         }
+        String text = readText(obj, details, legacy);
+        String author = readAuthor(obj);
+        long created = readCreatedAt(details, legacy);
+        String media = readMediaKind(details, legacy);
+        if (text.isEmpty() && author.isEmpty() && created <= 0L && media.isEmpty()) {
+            return null;
+        }
+        return new TweetMeta(text, author, created, media);
+    }
+
+    /**
+     * The body of a tweet, wherever the current app build hides it.
+     *
+     * X moved the text out of {@code legacy} into {@code details}: a tweet now arrives as
+     * {@code {"details":{"full_text":...,"created_at_ms":...,"media_entities":[...]},
+     * "legacy":{"lang":...,"possibly_sensitive":...}}} and {@code legacy} no longer carries the
+     * body at all. Older operations still answer with the text inside {@code legacy}, so both
+     * shapes have to be readable.
+     */
+    private static String readText(JSONObject obj, JSONObject details, JSONObject legacy) {
         String text = "";
         JSONObject note = obj.optJSONObject("note_tweet");
         if (note != null) {
             JSONObject noteResults = note.optJSONObject("note_tweet_results");
             JSONObject noteResult = noteResults != null ? noteResults.optJSONObject("result") : null;
             if (noteResult != null) {
-                text = TweetMeta.cleanText(noteResult.optString("text", ""));
+                text = TweetMeta.cleanText(TweetMeta.stripLinks(noteResult.optString("text", "")));
             }
         }
-        if (text.isEmpty()) {
-            text = TweetMeta.cleanText(legacy.optString("full_text", ""));
+        if (text.isEmpty() && details != null) {
+            text = TweetMeta.cleanText(TweetMeta.stripLinks(details.optString("full_text", "")));
         }
-        if (text.isEmpty()) {
-            text = TweetMeta.cleanText(legacy.optString("text", ""));
+        if (text.isEmpty() && legacy != null) {
+            text = TweetMeta.cleanText(TweetMeta.stripLinks(legacy.optString("full_text", "")));
         }
-        String author = readAuthor(obj);
-        long created = TweetMeta.parseCreatedAt(legacy.optString("created_at", ""));
-        String media = readMediaKind(legacy);
-        if (text.isEmpty() && author.isEmpty() && created <= 0L && media.isEmpty()) {
-            return null;
+        if (text.isEmpty() && legacy != null) {
+            text = TweetMeta.cleanText(TweetMeta.stripLinks(legacy.optString("text", "")));
         }
-        return new TweetMeta(text, author, created, media);
+        return text;
+    }
+
+    /** {@code details.created_at_ms} is already epoch millis; the legacy shape sends a date string. */
+    private static long readCreatedAt(JSONObject details, JSONObject legacy) {
+        if (details != null) {
+            long millis = details.optLong("created_at_ms", 0L);
+            if (millis > 0L) {
+                return millis;
+            }
+        }
+        if (legacy != null) {
+            return TweetMeta.parseCreatedAt(legacy.optString("created_at", ""));
+        }
+        return 0L;
     }
 
     private static String readAuthor(JSONObject obj) {
@@ -345,30 +377,54 @@ public final class GraphQlLikePatcher {
      * Only distinguishes "there is a picture" from "there is a video" - the player gallery is not
      * something the history row tries to reproduce, it only has to say what kind of post this was.
      */
-    private static String readMediaKind(JSONObject legacy) {
-        JSONObject entities = legacy.optJSONObject("extended_entities");
-        if (entities == null) {
-            entities = legacy.optJSONObject("entities");
+    private static String readMediaKind(JSONObject details, JSONObject legacy) {
+        if (details != null) {
+            JSONArray media = details.optJSONArray("media_entities");
+            if (media != null && media.length() > 0) {
+                return mediaKindOf(media.optJSONObject(0));
+            }
         }
-        if (entities == null) {
+        if (legacy != null) {
+            JSONObject entities = legacy.optJSONObject("extended_entities");
+            if (entities == null) {
+                entities = legacy.optJSONObject("entities");
+            }
+            if (entities != null) {
+                JSONArray media = entities.optJSONArray("media");
+                if (media != null && media.length() > 0) {
+                    return mediaKindOf(media.optJSONObject(0));
+                }
+            }
+        }
+        return TweetMeta.MEDIA_NONE;
+    }
+
+    /**
+     * Tells a picture from a video in either shape: the new one names the media type in
+     * {@code media_results.result.media_info.__typename} ("ApiVideo" / "ApiPhoto"), the old one
+     * carried a plain {@code type} next to the media itself.
+     */
+    private static String mediaKindOf(JSONObject media) {
+        if (media == null) {
             return TweetMeta.MEDIA_NONE;
         }
-        JSONArray media = entities.optJSONArray("media");
-        if (media == null || media.length() == 0) {
-            return TweetMeta.MEDIA_NONE;
+        JSONObject results = media.optJSONObject("media_results");
+        JSONObject result = results != null ? results.optJSONObject("result") : null;
+        JSONObject info = result != null ? result.optJSONObject("media_info") : null;
+        String typename = info != null ? info.optString("__typename", "") : "";
+        if (typename.contains("Video") || typename.contains("Gif")) {
+            return TweetMeta.MEDIA_VIDEO;
         }
-        JSONObject first = media.optJSONObject(0);
-        if (first == null) {
-            return TweetMeta.MEDIA_NONE;
-        }
-        String type = first.optString("type", "");
-        if ("photo".equals(type)) {
-            return TweetMeta.MEDIA_PHOTO;
-        }
+        String type = media.optString("type", "");
         if ("video".equals(type) || "animated_gif".equals(type)) {
             return TweetMeta.MEDIA_VIDEO;
         }
-        return TweetMeta.MEDIA_NONE;
+        if (typename.contains("Photo") || typename.contains("Image") || "photo".equals(type)) {
+            return TweetMeta.MEDIA_PHOTO;
+        }
+        // The post carries media and nothing says it plays, so calling it a picture is the safe
+        // reading: the row only has to tell the reader that there was no text.
+        return TweetMeta.MEDIA_PHOTO;
     }
 
     private static String optStringStrict(JSONObject obj, String key) {

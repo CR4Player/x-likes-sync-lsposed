@@ -139,11 +139,12 @@ private fun HistoryRow(
     }
 
     val preview = meta?.preview().orEmpty()
-    // Without a captured body (rows written before this version, or a tweet whose response never
-    // reached the hook) the id is all there is - it stays, but only as the fallback.
+    // Rows written before the body was captured (or whose response never reached the hook) have
+    // nothing to show. The id used to be printed here; it says nothing about the post, so a plain
+    // note is all this row can honestly offer.
     val title = when {
         preview.isNotEmpty() -> preview
-        entry.tweetId.isNotEmpty() -> "#${entry.tweetId}"
+        entry.tweetId.isNotEmpty() -> "未采集到正文"
         else -> "同步事件"
     }
     val tweetTime = meta?.createdAt?.takeIf { it > 0L }?.let { formatStamp(it) }
