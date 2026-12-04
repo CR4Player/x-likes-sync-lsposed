@@ -79,7 +79,9 @@ internal fun LazyListScope.OverviewTab(
             )
             BasicComponent(
                 title = "运行统计",
-                summary = "扫描 ${snapshot.responsesScanned} · 补亮 ${snapshot.tweetsPatched} · 防误删 ${snapshot.unfavBlocked} · 回传 ${snapshot.likesPushed}",
+                // Counters are per X process: they reset when X restarts, unlike the persisted
+                // log on the history page, so the label has to say so or the numbers look wrong.
+                summary = "本次运行 · 扫描 ${snapshot.responsesScanned} 次 · 补亮 ${snapshot.tweetsPatched} 条 · 防误删 ${snapshot.unfavBlocked} 次 · 回传 ${snapshot.likesPushed} 条",
             )
             BasicComponent(
                 title = "当前 X 账号",

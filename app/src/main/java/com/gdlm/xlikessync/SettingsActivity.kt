@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -75,6 +76,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -82,6 +84,8 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.gdlm.xlikessync.ui.AppearanceScreen
 import com.gdlm.xlikessync.ui.BlurredBar
 import com.gdlm.xlikessync.ui.HistoryTab
@@ -94,7 +98,6 @@ import com.gdlm.xlikessync.ui.component.FloatingBottomBarItem
 import com.gdlm.xlikessync.ui.rememberBlurBackdrop
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Icon
@@ -209,10 +212,21 @@ private fun XLikesSyncApp(initialColorMode: Int) {
 
     LaunchedEffect(Unit) {
         reloadSnapshot()
-        while (true) {
-            delay(3000L)
-            reloadSnapshot()
+    }
+
+    // The panel cannot change while it is on screen: the counters only move inside the X
+    // process, and a sync started from here keeps writing history after the activity is gone.
+    // Read the snapshot once on first composition and again whenever we return to the
+    // foreground -- a polling timer would just repeat that read for nothing.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                reloadSnapshot()
+            }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val colorMode = snapshot.colorMode

@@ -41,22 +41,28 @@ internal fun LazyListScope.HistoryTab(
     onClearHistory: () -> Unit,
 ) {
     item {
+        // Every row in this log is one of these three kinds, so an "all" tab would only mix
+        // entries the user reads differently. The filter index stays saveable across rotation.
         var filterIdx by rememberSaveable { mutableIntStateOf(0) }
         var confirmClear by rememberSaveable { mutableStateOf(false) }
+        val patched = entries.filter { it.type == HistoryStore.TYPE_PATCHED }
+        val blocked = entries.filter { it.type == HistoryStore.TYPE_UNFAV_BLOCKED }
+        val pushed = entries.filter {
+            it.type == HistoryStore.TYPE_PUSH_OK ||
+                it.type == HistoryStore.TYPE_PUSH_REJECTED ||
+                it.type == HistoryStore.TYPE_PUSH_FAILED
+        }
         val filtered = when (filterIdx) {
-            1 -> entries.filter { it.type == HistoryStore.TYPE_PATCHED }
-            2 -> entries.filter { it.type == HistoryStore.TYPE_UNFAV_BLOCKED }
-            3 -> entries.filter {
-                it.type == HistoryStore.TYPE_PUSH_OK ||
-                    it.type == HistoryStore.TYPE_PUSH_REJECTED ||
-                    it.type == HistoryStore.TYPE_PUSH_FAILED
-            }
-            else -> entries
+            1 -> blocked
+            2 -> pushed
+            else -> patched
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // Counts live in the summary line below instead of the tab labels: a tab stays one
+            // tappable word, and the row cannot grow into a squeeze at large font scales.
             TabRow(
-                tabs = listOf("全部", "补亮", "防误删", "回传"),
+                tabs = listOf("补亮", "防误删", "回传"),
                 selectedTabIndex = filterIdx,
                 onTabSelected = { filterIdx = it },
                 height = 44.dp,
@@ -69,7 +75,11 @@ internal fun LazyListScope.HistoryTab(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "共 ${filtered.size} 条记录（最多保留 ${HistoryStore.MAX_RECORDS} 条）",
+                        text = if (filterIdx == 2) {
+                            "共 ${filtered.size} 条回传记录（最多保留 ${HistoryStore.MAX_RECORDS} 条）"
+                        } else {
+                            "共 ${filtered.size} 条记录 · ${filtered.sumOf { it.count }} 条推文（最多保留 ${HistoryStore.MAX_RECORDS} 条）"
+                        },
                         fontSize = 13.sp,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
@@ -86,7 +96,11 @@ internal fun LazyListScope.HistoryTab(
                 if (filtered.isEmpty()) {
                     BasicComponent(
                         title = "暂无记录",
-                        summary = "在 X 客户端浏览时间线补亮红心、阻止误取消或点赞回传后将在此显示",
+                        summary = when (filterIdx) {
+                            1 -> "在 X 客户端取消历史归档点赞时被模块拦下后在此显示"
+                            2 -> "点赞回传到 NAS 后在此显示"
+                            else -> "在 X 客户端浏览时间线补亮红心后在此显示"
+                        },
                     )
                 } else {
                     filtered.forEach { entry ->
