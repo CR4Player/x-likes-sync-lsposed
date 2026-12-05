@@ -621,7 +621,13 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                                             .nestedScroll(scrollBehaviors[page].nestedScrollConnection)
                                             .padding(horizontal = 12.dp),
                                         contentPadding = PaddingValues(
-                                            top = innerPadding.calculateTopPadding() + 8.dp,
+                                            // The history page pins its tab strip above the list,
+                                            // so that header already carries the bar's height.
+                                            top = if (page == 2) {
+                                                0.dp
+                                            } else {
+                                                innerPadding.calculateTopPadding() + 8.dp
+                                            },
                                             bottom = innerPadding.calculateBottomPadding() + 24.dp,
                                         ),
                                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -679,6 +685,7 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                                                 meta = snapshot.tweetMeta,
                                                 filterIdx = historyFilter,
                                                 onSelectFilter = { historyFilter = it },
+                                                headerTopInset = innerPadding.calculateTopPadding() + 8.dp,
                                                 onOpenTweet = { tweetId ->
                                                     val url = "https://x.com/i/status/$tweetId"
                                                     runCatching {

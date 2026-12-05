@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gdlm.xlikessync.HistoryStore
@@ -38,6 +39,7 @@ internal fun LazyListScope.HistoryTab(
     meta: Map<String, TweetMeta>,
     filterIdx: Int,
     onSelectFilter: (Int) -> Unit,
+    headerTopInset: Dp = 0.dp,
     onOpenTweet: (String) -> Unit,
 ) {
     // Every row in this log is one of these three kinds, so an "all" tab would only mix
@@ -70,7 +72,8 @@ internal fun LazyListScope.HistoryTab(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MiuixTheme.colorScheme.surface),
+                .background(MiuixTheme.colorScheme.surface)
+                .padding(top = headerTopInset),
         ) {
             TabRow(
                 tabs = listOf(
