@@ -14,8 +14,8 @@ android {
         applicationId = "com.gdlm.xlikessync"
         minSdk = 32
         targetSdk = 36
-        versionCode = 25
-        versionName = "1.8.0"
+        versionCode = 26
+        versionName = "1.8.1"
     }
 
     // Release signing. The repository key is the default so `assembleRelease` never produces

@@ -117,9 +117,10 @@ public final class HookRuntime {
             if (id <= 0L || meta == null) {
                 return;
             }
-            if (metaCache.size() >= META_CACHE_SIZE && !metaCache.containsKey(id)) {
-                return;
-            }
+            // No size check here: the map evicts its eldest entry on its own, and refusing new ids
+            // once it looks full would freeze the cache for the rest of the session - the timeline
+            // scrolls past new posts, none of them get in, and every like after that point is
+            // recorded without its text.
             metaCache.put(id, meta.toJson());
         }
     };

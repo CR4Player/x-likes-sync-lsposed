@@ -1,8 +1,8 @@
 package com.gdlm.xlikessync.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,12 +10,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.stickyHeader
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,37 +33,46 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalFoundationApi::class)
 internal fun LazyListScope.HistoryTab(
     entries: List<HistoryStore.Entry>,
     meta: Map<String, TweetMeta>,
+    filterIdx: Int,
+    onSelectFilter: (Int) -> Unit,
     onOpenTweet: (String) -> Unit,
 ) {
-    item {
-        // Every row in this log is one of these three kinds, so an "all" tab would only mix
-        // entries the user reads differently. The filter index stays saveable across rotation.
-        var filterIdx by rememberSaveable { mutableIntStateOf(0) }
-        val patched = entries.filter { it.type == HistoryStore.TYPE_PATCHED }
-        val blocked = entries.filter { it.type == HistoryStore.TYPE_UNFAV_BLOCKED }
-        val pushed = entries.filter {
-            it.type == HistoryStore.TYPE_PUSH_OK ||
-                it.type == HistoryStore.TYPE_PUSH_REJECTED ||
-                it.type == HistoryStore.TYPE_PUSH_FAILED
-        }
-        val filtered = when (filterIdx) {
-            1 -> blocked
-            2 -> pushed
-            else -> patched
-        }
-        // The account id only disambiguates when more than one account shows up in the log;
-        // with a single account every row would repeat the same number.
-        val multiAccount = entries
-            .mapNotNull { it.accountId.takeIf { id -> id.isNotEmpty() } }
-            .distinct()
-            .size > 1
+    // Every row in this log is one of these three kinds, so an "all" tab would only mix
+    // entries the user reads differently. The index lives in the caller: a sticky header cannot
+    // hold saved state of its own, and the list would otherwise lose the tab as soon as it scrolls.
+    val patched = entries.filter { it.type == HistoryStore.TYPE_PATCHED }
+    val blocked = entries.filter { it.type == HistoryStore.TYPE_UNFAV_BLOCKED }
+    val pushed = entries.filter {
+        it.type == HistoryStore.TYPE_PUSH_OK ||
+            it.type == HistoryStore.TYPE_PUSH_REJECTED ||
+            it.type == HistoryStore.TYPE_PUSH_FAILED
+    }
+    val filtered = when (filterIdx) {
+        1 -> blocked
+        2 -> pushed
+        else -> patched
+    }
+    // The account id only disambiguates when more than one account shows up in the log;
+    // with a single account every row would repeat the same number.
+    val multiAccount = entries
+        .mapNotNull { it.accountId.takeIf { id -> id.isNotEmpty() } }
+        .distinct()
+        .size > 1
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // The count rides inside the capsule of its own tab, so the numbers sit exactly where
-            // the filter is chosen instead of in a separate summary line that has to be read twice.
+    // The count rides inside the capsule of its own tab, so the numbers sit exactly where
+    // the filter is chosen instead of in a separate summary line that has to be read twice.
+    // The strip sticks to the top: scrolling a hundred log lines away should not cost the only
+    // control on the page, so it is painted with the page colour and the list runs beneath it.
+    stickyHeader {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MiuixTheme.colorScheme.surface),
+        ) {
             TabRow(
                 tabs = listOf(
                     "补亮 ${patched.size}",
@@ -74,40 +80,42 @@ internal fun LazyListScope.HistoryTab(
                     "回传 ${pushed.size}",
                 ),
                 selectedTabIndex = filterIdx,
-                onTabSelected = { filterIdx = it },
+                onTabSelected = onSelectFilter,
                 height = 44.dp,
             )
+        }
+    }
 
-            Card {
-                if (filtered.isEmpty()) {
-                    BasicComponent(
-                        title = "暂无记录",
-                        summary = when (filterIdx) {
-                            1 -> "在 X 客户端取消历史归档点赞时被模块拦下后在此显示"
-                            2 -> "点赞回传到 NAS 后在此显示"
-                            else -> "在 X 客户端浏览时间线补亮红心后在此显示"
-                        },
-                    )
-                } else {
-                    filtered.forEachIndexed { index, entry ->
-                        if (index > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp)
-                                    .height(1.dp)
-                                    .background(
-                                        MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.15f),
-                                    ),
-                            )
-                        }
-                        HistoryRow(
-                            entry = entry,
-                            meta = meta[entry.tweetId],
-                            showAccountId = multiAccount,
-                            onOpenTweet = onOpenTweet,
+    item {
+        Card {
+            if (filtered.isEmpty()) {
+                BasicComponent(
+                    title = "暂无记录",
+                    summary = when (filterIdx) {
+                        1 -> "在 X 客户端取消历史归档点赞时被模块拦下后在此显示"
+                        2 -> "点赞回传到 NAS 后在此显示"
+                        else -> "在 X 客户端浏览时间线补亮红心后在此显示"
+                    },
+                )
+            } else {
+                filtered.forEachIndexed { index, entry ->
+                    if (index > 0) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .height(1.dp)
+                                .background(
+                                    MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.15f),
+                                ),
                         )
                     }
+                    HistoryRow(
+                        entry = entry,
+                        meta = meta[entry.tweetId],
+                        showAccountId = multiAccount,
+                        onOpenTweet = onOpenTweet,
+                    )
                 }
             }
         }

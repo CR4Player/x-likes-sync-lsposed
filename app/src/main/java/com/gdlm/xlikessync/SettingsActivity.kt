@@ -610,6 +610,9 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                                         .fillMaxSize()
                                         .background(surfaceColor),
                                 ) { page ->
+                                    // The history filter lives out here so the tab strip can be a
+                                    // sticky header of that page's list instead of scrolling away.
+                                    var historyFilter by rememberSaveable { mutableIntStateOf(0) }
                                     LazyColumn(
                                         state = listStates[page],
                                         modifier = Modifier
@@ -674,6 +677,8 @@ private fun XLikesSyncApp(initialColorMode: Int) {
                                             2 -> HistoryTab(
                                                 entries = snapshot.history,
                                                 meta = snapshot.tweetMeta,
+                                                filterIdx = historyFilter,
+                                                onSelectFilter = { historyFilter = it },
                                                 onOpenTweet = { tweetId ->
                                                     val url = "https://x.com/i/status/$tweetId"
                                                     runCatching {
